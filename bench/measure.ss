@@ -33,8 +33,6 @@
         (list-ref sorted (quotient n 2))
         (/ (+ (list-ref sorted (- (quotient n 2) 1)) (list-ref sorted (quotient n 2))) 2))))
 
-;; Elements, attributes, text characters, comments and DOCTYPEs, as the
-;; comparison with other parsers counts them.
 (define (tree-counts document)
   (let ([elements 0] [attributes 0] [characters 0] [comments 0] [doctypes 0])
     (define (walk node)
@@ -50,9 +48,6 @@
     (for-each walk (html-document-children document))
     (list elements attributes characters comments doctypes)))
 
-;; Bytes in memory; a full collection, three warm-up runs and another full
-;; collection; then runs until there are at least 10 and they took at least
-;; 1 s. Collections during runs count.
 (define (time-file path)
   (let ([bytes (file-bytes path)])
     (collect (collect-maximum-generation))
@@ -70,8 +65,6 @@
                   [a (- (allocated) a0)])
               (loop (cons t times) (cons a allocations) (+ total t))))))))
 
-;; Peak resident set size in kB after one parse, from Linux's /proc; "-"
-;; elsewhere.
 (define (peak-rss path)
   (read-html (file-bytes path))
   (let ([status "/proc/self/status"])

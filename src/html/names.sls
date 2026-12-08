@@ -48,8 +48,8 @@
 
   (define (atom-name a) (vector-ref known-names a))
 
-  (define (bucket length first last)
-    (fxand (fx+ (fx* length 7) (fx* first 3) last) 511))
+  (define (bucket n first-byte last-byte)
+    (fxand (fx+ (fx* n 7) (fx* first-byte 3) last-byte) 511))
 
   (define buckets
     (let ([v (make-vector 512 '())])
@@ -77,7 +77,6 @@
   (define (fold-byte b)
     (if (and (fx>= b 65) (fx<= b 90)) (fx+ b 32) b))
 
-  ;; ASCII upper case in the bytes matches the lower case of known names.
   (define (bytes-atom bytes s e)
     (let ([n (fx- e s)])
       (if (fx= n 0)
@@ -103,8 +102,6 @@
   ;; instead, which no choice of names slows.
   (define pairwise-attribute-limit 16)
 
-  ;; The items, in order, without those whose name (by name-of) an earlier
-  ;; one has.
   (define (unique-by-name items name-of)
     (if (fx<= (length items) pairwise-attribute-limit)
         (let loop ([items items] [kept '()])
@@ -141,12 +138,12 @@
   (define-syntax atom
     (lambda (x)
       (syntax-case x ()
-        [(_ name) (identifier? #'name) (expand-time-atom 'atom x #'name)])))
+        [(_ name) (identifier? #'name) (expand-time-atom 'atom x #'name)]
+        [_ (syntax-violation 'atom "expected (atom name)" x)])))
 
-  ;; (atom-case expr [(name ...) body ...] ... [else body ...]): case over
-  ;; atoms by name. A table from atom to clause and a binary search over
-  ;; clauses replace case's tests of each key in turn, which the tree
-  ;; builder's clauses of tens of names make slow.
+  ;; A table from atom to clause and a binary search over clauses replace
+  ;; case's tests of each key in turn, which the tree builder's clauses of
+  ;; tens of names make slow.
   (define-syntax atom-case
     (lambda (x)
       (define (clause-index-table clauses-names else-index)

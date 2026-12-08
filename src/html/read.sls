@@ -121,7 +121,7 @@
 
   (define (clone-element node)
     (new-element (node-namespace node) (node-atom node) (fxand (node-flags node) category-flags)
-      (node-name node) (node-attributes node)))
+      (node-name node) (list-copy (node-attributes node))))
 
   (define (is? node tag)
     (and (fx= (node-atom node) tag) (eq? (node-namespace node) 'html)))
@@ -176,9 +176,8 @@
         (linked-previous-set! node #f)
         (linked-next-set! node #f))))
 
-  ;; True when a, an open element, is b or an ancestor of b. An open
-  ;; element's open ancestors are older than it in the stack, so the walk
-  ;; stops at the first open node other than a.
+  ;; An open element's open ancestors are older than it in the stack, so the
+  ;; walk stops at the first open node other than a.
   (define (inclusive-ancestor? a b)
     (let loop ([node b])
       (cond
@@ -319,14 +318,10 @@
             (set-p-scope! node below?)
             (loop (fx+ j 1) (node-p-scope? node)))))))
 
-  (define (grow vector n)
-    (let ([new (make-vector (fxmax n (fx* 2 (vector-length vector))) #f)])
-      (vector-for-each-index (lambda (k x) (vector-set! new k x)) vector)
-      new))
-
-  (define (vector-for-each-index f vector)
-    (do ([k 0 (fx+ k 1)]) ((fx= k (vector-length vector)))
-      (f k (vector-ref vector k))))
+  (define (grow items n)
+    (let ([new (make-vector (fxmax n (fx* 2 (vector-length items))) #f)])
+      (do ([k 0 (fx+ k 1)]) ((fx= k (vector-length items)) new)
+        (vector-set! new k (vector-ref items k)))))
 
   (define (push! p node)
     (let ([top (fx+ (parser-top p) 1)])
@@ -413,7 +408,6 @@
         (let ([context (parser-context p)])
           (and context (is? context (atom template))))))
 
-  ;; except is the atom of an element to leave open, or 0.
   (define (generate-implied-end-tags! p except)
     (let loop ()
       (let ([node (current p)])
@@ -500,7 +494,6 @@
                 [(is? node tag) k]
                 [else (loop (fx- k 1))]))))))
 
-  ;; The attributes of node sorted by name, kept for later comparisons.
   (define (sorted-attributes p node)
     (let ([table (or (parser-sorted p)
                      (let ([table (make-eq-hashtable)])
@@ -518,8 +511,7 @@
     (and (string=? (html-attribute-name a) (html-attribute-name b))
          (string=? (html-attribute-value a) (html-attribute-value b))))
 
-  ;; Whether a and b, HTML elements, have the same attributes. Names are
-  ;; distinct within each element, so equal counts and each attribute of a
+  ;; Names are distinct within each element, so equal counts and each attribute of a
   ;; found in b suffice; past pairwise-attribute-limit, sorted copies are
   ;; compared instead, so that a formatting start tag costs at most the
   ;; entries of the list times its attributes.
@@ -587,8 +579,8 @@
           (parser-place-parent-set! p (container-of target))
           (parser-place-before-set! p #f))))
 
-  ;; Foster parenting: before the last table, or in the last template. A #f
-  ;; entry is one the adoption agency removed and has not compacted yet.
+  ;; A #f entry is one the adoption agency removed and has not compacted
+  ;; yet.
   (define (foster-place! p)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
@@ -1405,10 +1397,8 @@
           [(flag? (vector-ref stack j) flag-special) j]
           [else (loop (fx+ j 1))]))))
 
-  ;; One turn of the adoption agency's outer loop that has a furthest block:
-  ;; fe is the formatting element at stack index fe-index and list index fk;
-  ;; the furthest block is at stack index fb-index. The inner loop leaves #f
-  ;; in the stack for the entries it removes until adopt-finish! compacts it.
+  ;; The inner loop leaves #f in the stack for the entries it removes until
+  ;; adopt-finish! compacts it.
   (define (adopt! p fe fe-index fk fb-index)
     (let* ([stack (parser-stack p)]
            [fb (vector-ref stack fb-index)]

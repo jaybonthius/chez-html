@@ -21,10 +21,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: jaybonthius/chez-test
+          ref: 0b4c95f0722ae00eb52c41c71381aa067e06e546
           path: chez-test
       - uses: actions/checkout@v7
         with:
           repository: jaybonthius/chez-json
+          ref: 542c745ae1dcbe914b033df7cb8483ec4d9c26f3
           path: chez-json
       - uses: actions/checkout@v7
         with:
@@ -47,3 +49,6 @@ jobs:
       - run: make conformance
         working-directory: chez-html
         timeout-minutes: 10
+      - run: make -k test conformance LEVEL=3
+        working-directory: chez-html
+        timeout-minutes: 15

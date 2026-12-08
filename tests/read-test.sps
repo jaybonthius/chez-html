@@ -1,3 +1,4 @@
+#!chezscheme
 (import (chezscheme) (test) (html read) (html tree))
 
 (define (html-of document)
@@ -92,7 +93,7 @@
   (let* ([document (read-html "<div class=a></div><div class=b></div>")]
          [divs (html-element-children (body document))])
     (check (eq? (html-element-name (car divs)) (html-element-name (cadr divs))))
-    (check-raises assertion-violation? (string-set! (html-element-name (car divs)) 0 #\x))))
+    (check-raises assertion-violation? (#2%string-set! (html-element-name (car divs)) 0 #\x))))
 
 (test "arguments are checked"
   (check-raises assertion-violation? (read-html 'x))

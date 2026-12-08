@@ -5,7 +5,8 @@ JSON_DIR ?= ../chez-json
 HTML5LIB ?= ../html5lib-tests
 WPT ?= ../wpt
 CORPUS ?=
-OBJ := build/obj
+LEVEL ?= 2
+OBJ := build/o$(LEVEL)
 DEPENDENCIES := $(TEST_DIR)/build/obj/src
 LIBDIRS := src::$(OBJ)/src:$(DEPENDENCIES)
 TESTS := $(sort $(wildcard tests/*-test.sps))
@@ -18,10 +19,8 @@ deps:
 # Phony so that Chez, which tracks what each object was built against,
 # decides what is stale.
 build:
-	$(CAP) $(SCHEME) -q --libdirs $(DEPENDENCIES) --script build.ss
+	$(CAP) $(SCHEME) -q --libdirs $(DEPENDENCIES) --script build.ss $(LEVEL) $(OBJ)
 
-# One process per test file. A file fails when it exits non-zero or writes
-# to standard error.
 test: $(TESTS:%=run/%)
 
 $(TESTS:%=run/%): run/%: build
@@ -33,7 +32,7 @@ $(TESTS:%=run/%): run/%: build
 
 conformance: build
 	$(CAP) $(SCHEME) -q --libdirs '$(LIBDIRS):$(JSON_DIR)/src::$(OBJ)/json' \
-	  --compile-imported-libraries --optimize-level 2 \
+	  --compile-imported-libraries --optimize-level $(LEVEL) \
 	  --program tests/conformance.sps $(HTML5LIB) $(WPT)
 
 # Level 3 removes Chez's safety checks, so its figures show what they cost.

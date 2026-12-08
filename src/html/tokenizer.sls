@@ -63,6 +63,8 @@
   ;; The index in the tokenizer's bytevector of the current token's first
   ;; byte.
   (define (html-token-start tz)
+    (unless (html-tokenizer? tz)
+      (assertion-violationf 'html-token-start "~s is not an HTML tokenizer" tz))
     (fx+ (tokenizer-offset tz) (token-start tz)))
 
   (define (html-tokenizer-state-set! tz state)
@@ -221,9 +223,8 @@
   (define attribute-name-class
     (make-name-table '(#\space #\newline #\tab #\page #\return #\/ #\> #\=)))
 
-  ;; The code point of the UTF-8 sequence at k, before e, and the index after
-  ;; it; an ill-formed sequence is -1 and ends before the first byte that
-  ;; cannot continue it, as the WHATWG decoder reads it.
+  ;; An ill-formed sequence ends before the first byte that cannot continue
+  ;; it, as the WHATWG decoder reads it.
   (define (decode-sequence bv k e)
     (let ([b (bytevector-u8-ref bv k)])
       (cond
@@ -383,8 +384,6 @@
                  (scratch->string tz (well-formed? buf s e)))))]
         [else (scan (fx+ k 1) (and ascii? (fx< (bytevector-u8-ref buf k) #x80)))])))
 
-  ;; A known name is the string (html names) holds for it, shared by every
-  ;; token that names it.
   (define (name-string buf s e fold? ascii?)
     (let ([known (if ascii? (bytes-atom buf s e) 0)])
       (if (fx> known 0)
@@ -488,8 +487,6 @@
                    (values -1 0)]
                   [else (values best-end (fx- 0 best-value))])))))))
 
-  ;; The character reference at j, an &: the index after it and its value, a
-  ;; code point or a negated value number; or -1 when the & is text.
   (define (match-reference buf j attribute?)
     (if (fx= (bytevector-u8-ref buf (fx+ j 1)) (ascii #\#))
         (match-numeric-reference buf (fx+ j 2))
@@ -816,8 +813,6 @@
                       (loop (fx+ k 1)))))])
       (emit-comment! tz buf s k (if (fx>= k end) end (fx+ k 1)))))
 
-  ;; Comment end states: the count of dashes, or of -- and !, held back from
-  ;; the comment's data.
   (define held-none 0)
   (define held-dash 1)
   (define held-dash-dash 2)
@@ -928,8 +923,6 @@
   (define (target-part? b)
     (or (alphanumeric? b) (fx= b (ascii #\_)) (fx= b (ascii #\-))))
 
-  ;; The processing instruction from i, after <?; an invalid or reserved
-  ;; target makes it a bogus comment that starts at the ?.
   (define (scan-processing-instruction tz i)
     (let* ([buf (tokenizer-buf tz)]
            [end (tokenizer-end tz)]
@@ -950,8 +943,6 @@
                 (skip-space buf e))]
              [else (scan-bogus-comment tz (fx- i 1))]))])))
 
-  ;; Processing instruction data from s through >; a ? just before the > is
-  ;; not data. At the end of input the instruction is dropped.
   (define (scan-processing-instruction-data tz target s)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])

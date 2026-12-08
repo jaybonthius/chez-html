@@ -246,8 +246,6 @@
   (define (adjusted-mathml-attribute-name name)
     (hashtable-ref mathml-attribute-names name name))
 
-  ;; The namespace and local name of a foreign element's attribute named
-  ;; name: #f and name when it stays in no namespace.
   (define (adjusted-foreign-attribute name)
     (let ([adjusted (hashtable-ref foreign-attributes name #f)])
       (if adjusted

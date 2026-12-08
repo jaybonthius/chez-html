@@ -5,7 +5,8 @@
   (errorf 'build "need threaded Chez Scheme 10.4.1, not ~a (~a)"
     (scheme-version) (if (threaded?) "threaded" "non-threaded")))
 
-(define object-root "build/obj")
+(define level (string->number (car (command-line-arguments))))
+(define object-root (cadr (command-line-arguments)))
 (define library-roots '("src"))
 
 (library-directories
@@ -14,7 +15,7 @@
          library-roots)
     (library-directories)))
 (compile-imported-libraries #t)
-(optimize-level 2)
+(optimize-level level)
 ;; Keeps the frame of a failing call, so a backtrace or a test failure
 ;; points at the faulting expression.
 (debug-level 2)

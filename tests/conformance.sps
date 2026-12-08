@@ -4,9 +4,6 @@
 
 (import (chezscheme) (json) (html tokenizer) (html tree) (html read))
 
-;; A test's id is FILE#N, the Nth test of FILE, followed by the initial
-;; state for a tokenizer test run in several. The runner fails when the
-;; tests skipped are not exactly these.
 (define tokenizer-skips
   '(("xmlViolationTests: they expect the infoset coercion of the standard's section 13.2.9, not tokens"
      "xmlViolation.test#x1" "xmlViolation.test#x2" "xmlViolation.test#x3"
@@ -16,13 +13,18 @@
      "unicodeCharsProblematic.test#3" "unicodeCharsProblematic.test#4")))
 
 ;; The data is kept with each id, so that a test that moves within its file
-;; fails instead of being skipped.
+;; fails instead of being skipped. A test that sets no scripting mode runs
+;; in both.
 (define tree-skips
   '(("selectedcontent takes a clone of the selected option in the DOM's insertion steps, which are not part of tree construction"
      ("webkit02.dat#45" "<select><button><selectedcontent></button><option>X")
      ("webkit02.dat#46" "<select><button><selectedcontent></button><option>x<i>i<b>ib</i>b")
      ("webkit02.dat#47" "<select><button><selectedcontent></button><option>X<option>Y")
-     ("webkit02.dat#48" "<select><button><selectedcontent></button><option>X<option selected>Y"))))
+     ("webkit02.dat#48" "<select><button><selectedcontent></button><option>X<option selected>Y")
+     ("webkit02.dat#45 scripting off" "<select><button><selectedcontent></button><option>X")
+     ("webkit02.dat#46 scripting off" "<select><button><selectedcontent></button><option>x<i>i<b>ib</i>b")
+     ("webkit02.dat#47 scripting off" "<select><button><selectedcontent></button><option>X<option>Y")
+     ("webkit02.dat#48 scripting off" "<select><button><selectedcontent></button><option>X<option selected>Y"))))
 
 (define (skip-ids skips)
   (apply append
@@ -81,11 +83,6 @@
     ("Script data state" . script-data)
     ("CDATA section state" . cdata-section)))
 
-;; The tokens of input as html5lib writes them, adjacent characters merged:
-;; ("Character" data) ("StartTag" name ((name . value) ...) [#t])
-;; ("EndTag" name) ("Comment" data) ("ProcessingInstruction" target data)
-;; ("DOCTYPE" name public-id system-id correct?), #f for a missing name or
-;; identifier.
 (define (tokens input state last-start-tag)
   (let ([tz (make-html-tokenizer (string->utf8 input))])
     (html-tokenizer-state-set! tz state)
@@ -265,8 +262,6 @@
           [else (line level "?" (format "~s" node))]))
       (for-each (lambda (node) (dump node 0)) nodes))))
 
-;; context is #f for a document, else the html5lib context such as "td" or
-;; "svg desc".
 (define-record-type dat-test
   (sealed #t)
   (fields id data context scripting? expected))
@@ -301,12 +296,12 @@
                 (if (and (> k start) (char-whitespace? (string-ref s (- k 1)))) (loop (- k 1)) k))])
     (substring s start end)))
 
-(define (read-options lines context scripting?)
+(define (read-options lines context scripting)
   (let ([head (car lines)])
     (cond
-      [(equal? head "#document") (values context scripting? (cdr lines))]
+      [(equal? head "#document") (values context scripting (cdr lines))]
       [(equal? head "#document-fragment")
-       (read-options (cddr lines) (string-trim (cadr lines)) scripting?)]
+       (read-options (cddr lines) (string-trim (cadr lines)) scripting)]
       [(equal? head "#script-on")
        (let-values ([(ignored rest) (take-section (cdr lines))])
          (read-options rest context #t))]
@@ -315,7 +310,7 @@
          (read-options rest context #f))]
       [else
        (let-values ([(ignored rest) (take-section (cdr lines))])
-         (read-options rest context scripting?))])))
+         (read-options rest context scripting))])))
 
 (define (take-document lines)
   (let loop ([lines lines] [out '()] [quote? #f])
@@ -342,13 +337,18 @@
       [(not (equal? (car lines) "#data")) (loop (cdr lines) tests k)]
       [else
        (let*-values ([(data rest) (take-section (cdr lines))]
-                     [(context scripting? rest) (read-options rest #f #t)]
+                     [(context scripting rest) (read-options rest #f 'both)]
                      [(expected rest) (take-document rest)])
-         (loop rest
-           (cons (make-dat-test (format "~a#~a" file k) (string-join data "\n") context scripting?
-                   expected)
-                 tests)
-           (fx+ k 1)))])))
+         (let ([id (format "~a#~a" file k)]
+               [data (string-join data "\n")])
+           (loop rest
+             (case scripting
+               [(both)
+                (cons* (make-dat-test (string-append id " scripting off") data context #f expected)
+                       (make-dat-test id data context #t expected)
+                       tests)]
+               [else (cons (make-dat-test id data context scripting expected) tests)])
+             (fx+ k 1))))])))
 
 (define (context-element context)
   (let loop ([k 0])
