@@ -2,8 +2,8 @@
 (library (html names)
   (export known-atom-count atom-name name-atom bytes-atom atom atom-case
     pairwise-attribute-limit unique-by-name
-    random-key keyed-string-hash make-name-interner intern-name-bytes! intern-name-string!
-    interned-name)
+    random-key keyed-string-hash make-name-interner name-bytes-hash interned-bytes-atom
+    intern-new-name! intern-name-string! interned-name)
   (import (chezscheme) (html rules))
 
   ;; Atoms number the names the tree builder dispatches on and the names
@@ -142,8 +142,6 @@
     (let ([h (fx*/wraparound (fxxor h (fxsrl (fxand h (most-positive-fixnum)) 29)) key)])
       (fxand (fxxor h (fxsrl (fxand h (most-positive-fixnum)) 32)) (most-positive-fixnum))))
 
-  ;; The hash of bytes s to e with ASCII upper case read as lower case, or
-  ;; -1 when they hold a NUL, which the tokenizer turns into U+FFFD.
   (define (folded-bytes-hash key bytes s e)
     (let loop ([k s] [h key])
       (if (fx= k e)
@@ -194,25 +192,29 @@
             (vector-set! buckets b (cons (fx+ known-atom-count 1 k) (vector-ref buckets b)))))
         (name-interner-buckets-set! table buckets))))
 
-  ;; The atom of the name in bytes s to e, an ASCII name with ASCII upper
-  ;; case read as lower case, or #f when the bytes hold a NUL. make-name
-  ;; makes the name's string the first time.
-  (define (intern-name-bytes! table bytes s e make-name)
-    (let ([known (bytes-atom bytes s e)])
-      (if (fx> known 0)
-          known
-          (let ([hash (folded-bytes-hash (name-interner-key table) bytes s e)])
-            (and (fx>= hash 0)
-                 (or (table-lookup table hash
-                       (lambda (key)
-                         (and (fx= (bytevector-length key) (fx- e s))
-                              (let loop ([k 0])
-                                (or (fx= k (fx- e s))
-                                    (and (fx= (bytevector-u8-ref key k)
-                                              (fold-byte (bytevector-u8-ref bytes (fx+ s k))))
-                                         (loop (fx+ k 1))))))))
-                     (let ([name (string->immutable-string (make-name))])
-                       (table-add! table hash (string->utf8 name) name))))))))
+  ;; -1 when the bytes hold a NUL, which the tokenizer reads as U+FFFD.
+  (define (name-bytes-hash table bytes s e)
+    (folded-bytes-hash (name-interner-key table) bytes s e))
+
+  ;; Bytes s to e are an ASCII name, upper case read as lower case.
+  (define (interned-bytes-atom table hash bytes s e)
+    (define (same? key)
+      (and (fx= (bytevector-length key) (fx- e s))
+           (let loop ([k 0])
+             (or (fx= k (fx- e s))
+                 (and (fx= (bytevector-u8-ref key k) (fold-byte (bytevector-u8-ref bytes (fx+ s k))))
+                      (loop (fx+ k 1)))))))
+    (let ([buckets (name-interner-buckets table)]
+          [keys (name-interner-keys table)])
+      (let loop ([atoms (vector-ref buckets (fxand hash (fx- (vector-length buckets) 1)))])
+        (cond
+          [(null? atoms) #f]
+          [(same? (vector-ref keys (fx- (car atoms) (fx+ known-atom-count 1)))) (car atoms)]
+          [else (loop (cdr atoms))]))))
+
+  (define (intern-new-name! table hash name)
+    (let ([name (string->immutable-string name)])
+      (table-add! table hash (string->utf8 name) name)))
 
   (define (intern-name-string! table name)
     (let ([known (name-atom name)])

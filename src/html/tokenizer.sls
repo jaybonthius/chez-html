@@ -389,11 +389,15 @@
   ;; tree builder compares names by atom: a name can be long and the stack
   ;; deep.
   (define (intern-name tz buf s e fold? ascii?)
-    (let ([table (tokenizer-names tz)])
-      (or (and ascii?
-               (intern-name-bytes! table buf s e
-                 (lambda () (fresh-name-string buf s e fold? #t))))
-          (intern-name-string! table (fresh-name-string buf s e fold? ascii?)))))
+    (let ([known (if ascii? (bytes-atom buf s e) 0)])
+      (if (fx> known 0)
+          known
+          (let* ([table (tokenizer-names tz)]
+                 [hash (if ascii? (name-bytes-hash table buf s e) -1)])
+            (if (fx>= hash 0)
+                (or (interned-bytes-atom table hash buf s e)
+                    (intern-new-name! table hash (fresh-name-string buf s e fold? #t)))
+                (intern-name-string! table (fresh-name-string buf s e fold? ascii?)))))))
 
   (define (name-string tz buf s e fold? ascii?)
     (interned-name (tokenizer-names tz) (intern-name tz buf s e fold? ascii?)))
