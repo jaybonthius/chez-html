@@ -3,8 +3,7 @@
   (export
     read-html read-html-fragment
     html-read-option html-read-options
-    &html-nesting-limit make-html-nesting-limit-condition html-nesting-limit-condition?
-    html-nesting-limit-offset)
+    &html-nesting-limit html-nesting-limit-condition? html-nesting-limit-offset)
   (import (chezscheme) (html rules) (html tree) (html tokenizer) (html names))
 
   (define-enumeration html-read-option (scripting) html-read-options)
@@ -17,8 +16,6 @@
   ;; hold at most this many entries, so that every search of either is
   ;; bounded; past it the parse fails, as Go's golang.org/x/net/html does.
   (define max-open-elements 512)
-
-  ;; element flags
 
   (define flag-special 1)
   (define flag-scope 2)
@@ -80,8 +77,6 @@
       (if (html-scope-boundary? namespace name) flag-scope 0)
       (if (mathml-text-integration-point? namespace name) flag-text-point 0)
       (if (html-integration-point? namespace name encoding) flag-html-point 0)))
-
-  ;; nodes under construction
 
   ;; The tree builder moves nodes (the adoption agency, foster parenting), so
   ;; it works on mutable nodes with parent pointers and doubly linked
@@ -192,8 +187,6 @@
         [(node-open? node) #f]
         [else (let ([parent (linked-parent node)]) (and parent (loop parent)))])))
 
-  ;; parser state
-
   (define mode-initial 0)
   (define mode-before-html 1)
   (define mode-before-head 2)
@@ -216,13 +209,6 @@
   (define mode-after-after-body 19)
   (define mode-after-after-frameset 20)
 
-  ;; tag and tag-name are the current start or end tag's atom and name; text
-  ;; is the current character token's text, which some modes split.
-  ;; place-parent and place-before are the appropriate place for inserting a
-  ;; node (appropriate-place!), before #f to append. merged holds the
-  ;; attributes that html and body start tags add to those elements, as
-  ;; (element attribute-list ...), newest first, joined when the tree is
-  ;; frozen.
   (define-record-type parser
     (sealed #t)
     (fields who (mutable tokenizer) scripting? document
@@ -272,8 +258,8 @@
                             (ascii-downcase-char (string-ref b k)))
                     (loop (fx+ k 1)))))))
 
-  ;; True when node's name, ASCII lower case, is the tag name of atom tag
-  ;; and name.
+  ;; An SVG element's name is adjusted (clipPath) while end tags are lower
+  ;; case, so names the atoms do not cover compare ASCII case-insensitively.
   (define (named? node tag name)
     (if (fx> tag 0)
         (fx= (node-atom node) tag)
@@ -311,8 +297,6 @@
             (format "elements nested deeper than ~a at byte ~a" max-open-elements offset))
           (make-irritants-condition (list offset))))))
 
-  ;; stack of open elements
-
   (define (current p)
     (vector-ref (parser-stack p) (parser-top p)))
 
@@ -325,8 +309,6 @@
   (define (set-p-scope! node below?)
     (node-p-scope?-set! node (p-scope-after node below?)))
 
-  ;; Sets the record of the open elements from index k up, after the stack
-  ;; changed there.
   (define (set-p-scope-from! p k)
     (let ([stack (parser-stack p)]
           [top (parser-top p)])
@@ -371,7 +353,6 @@
       (closed! p node)
       node))
 
-  ;; Pops the elements from the current node down to index k, included.
   (define (pop-to! p k)
     (let loop ()
       (when (fx>= (parser-top p) k)
@@ -393,8 +374,6 @@
                 (closed! p node))
               (find (fx- k 1)))))))
 
-  ;; The index of the newest open element that match? accepts, within the
-  ;; scope that elements with a flag of boundary end; or -1.
   (define (scope-search p match? boundary)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
@@ -434,8 +413,7 @@
         (let ([context (parser-context p)])
           (and context (is? context (atom template))))))
 
-  ;; Pops while the current node is closed by implied end tags, except an
-  ;; HTML element with atom except (0: none).
+  ;; except is the atom of an element to leave open, or 0.
   (define (generate-implied-end-tags! p except)
     (let loop ()
       (let ([node (current p)])
@@ -449,16 +427,12 @@
         (pop! p)
         (loop))))
 
-  ;; Pops until an HTML element with atom tag has been popped.
   (define (pop-until! p tag)
     (let loop ()
       (when (fx>= (parser-top p) 0)
         (unless (is? (pop! p) tag)
           (loop)))))
 
-  ;; Clears the stack back to a table, table body or row context: pops while
-  ;; the current node is not html, template or one of the HTML elements of
-  ;; atoms.
   (define (clear-stack-back! p atoms)
     (let loop ()
       (let ([node (current p)])
@@ -478,7 +452,7 @@
   (define (form-ignored? p)
     (and (parser-form p) (not (parsing-template-contents? p))))
 
-  ;; list of active formatting elements; #f is a marker
+  ;; In the list of active formatting elements, #f is a marker.
 
   (define (formatting-push! p node)
     (let ([n (parser-formatting-count p)])
@@ -490,39 +464,37 @@
       (when node (node-formatting?-set! node #t))))
 
   (define (formatting-index p node)
-    (let ([list (parser-formatting p)])
+    (let ([entries (parser-formatting p)])
       (let loop ([k (fx- (parser-formatting-count p) 1)])
         (cond
           [(fx< k 0) -1]
-          [(eq? (vector-ref list k) node) k]
+          [(eq? (vector-ref entries k) node) k]
           [else (loop (fx- k 1))]))))
 
   (define (formatting-remove-at! p k)
-    (let* ([list (parser-formatting p)]
+    (let* ([entries (parser-formatting p)]
            [n (fx- (parser-formatting-count p) 1)]
-           [node (vector-ref list k)])
+           [node (vector-ref entries k)])
       (do ([j k (fx+ j 1)]) ((fx= j n))
-        (vector-set! list j (vector-ref list (fx+ j 1))))
-      (vector-set! list n #f)
+        (vector-set! entries j (vector-ref entries (fx+ j 1))))
+      (vector-set! entries n #f)
       (parser-formatting-count-set! p n)
       (when node (node-formatting?-set! node #f))))
 
   (define (formatting-insert-at! p k node)
     (formatting-push! p #f)
-    (let ([list (parser-formatting p)])
+    (let ([entries (parser-formatting p)])
       (do ([j (fx- (parser-formatting-count p) 1) (fx- j 1)]) ((fx= j k))
-        (vector-set! list j (vector-ref list (fx- j 1))))
-      (vector-set! list k node)
+        (vector-set! entries j (vector-ref entries (fx- j 1))))
+      (vector-set! entries k node)
       (node-formatting?-set! node #t)))
 
-  ;; The index of the newest HTML element with atom tag after the last marker,
-  ;; or -1.
   (define (formatting-find p tag)
-    (let ([list (parser-formatting p)])
+    (let ([entries (parser-formatting p)])
       (let loop ([k (fx- (parser-formatting-count p) 1)])
         (if (fx< k 0)
             -1
-            (let ([node (vector-ref list k)])
+            (let ([node (vector-ref entries k)])
               (cond
                 [(not node) -1]
                 [(is? node tag) k]
@@ -564,12 +536,11 @@
                        (and (same-attribute? (vector-ref va k) (vector-ref vb k))
                             (loop (fx+ k 1))))))))))
 
-  ;; Pushes node onto the list of active formatting elements, first removing
-  ;; the earliest of three entries with its name and attributes (Noah's Ark).
+  ;; Noah's Ark, HTML §13.2.4.3.
   (define (push-formatting! p node)
-    (let ([list (parser-formatting p)])
+    (let ([entries (parser-formatting p)])
       (let loop ([k (fx- (parser-formatting-count p) 1)] [count 0] [earliest -1])
-        (let ([entry (and (fx>= k 0) (vector-ref list k))])
+        (let ([entry (and (fx>= k 0) (vector-ref entries k))])
           (if entry
               (if (and (fx= (node-atom entry) (node-atom node))
                        (eq? (node-namespace entry) 'html)
@@ -589,10 +560,10 @@
             (when entry (loop)))))))
 
   (define (reconstruct-formatting! p)
-    (let* ([list (parser-formatting p)]
+    (let* ([entries (parser-formatting p)]
            [last (fx- (parser-formatting-count p) 1)])
       (define (stop? k)
-        (let ([entry (vector-ref list k)])
+        (let ([entry (vector-ref entries k)])
           (or (not entry) (node-open? entry))))
       (unless (or (fx< last 0) (stop? last))
         (let rewind ([k last])
@@ -600,16 +571,14 @@
               (rewind (fx- k 1))
               (let create ([k k])
                 (when (fx<= k last)
-                  (let* ([entry (vector-ref list k)]
+                  (let* ([entry (vector-ref entries k)]
                          [node (clone-element entry)])
                     (insert-element! p node)
                     (push! p node)
                     (node-formatting?-set! entry #f)
-                    (vector-set! list k node)
+                    (vector-set! entries k node)
                     (node-formatting?-set! node #t)
                     (create (fx+ k 1))))))))))
-
-  ;; inserting nodes
 
   (define (appropriate-place! p target)
     (if (and (parser-foster? p) (flag? target flag-foster))
@@ -686,8 +655,6 @@
       (push! p node)
       node))
 
-  ;; Inserts characters at the appropriate place, appending to a text node
-  ;; just before it.
   (define (insert-text! p str)
     (appropriate-place! p (current p))
     (let ([parent (parser-place-parent p)]
@@ -704,8 +671,6 @@
           (make-html-comment (html-token-data tz))
           (make-html-processing-instruction (html-token-name tz) (html-token-data tz)))))
 
-  ;; Inserts the current comment or processing instruction into parent, or
-  ;; at the appropriate place when parent is #f.
   (define (insert-other! p kind parent)
     (let ([node (new-leaf #f (token-other p kind))])
       (if parent
@@ -714,10 +679,9 @@
             (appropriate-place! p (current p))
             (insert-before! (parser-place-parent p) node (parser-place-before p))))))
 
-  ;; Adds the current start tag's attributes to the html or body element
-  ;; when the tree is frozen (join-merged-attributes): an attribute it
-  ;; already has is ignored there, which costs a sort of the attributes once
-  ;; instead of a search for each.
+  ;; The attributes html and body start tags add are joined to the element's
+  ;; when the tree is frozen (merged-attributes), where dropping those it
+  ;; already has costs one sort instead of a search for each.
   (define (merge-attributes! p element)
     (let ([attributes (token-attributes p)])
       (unless (null? attributes)
@@ -739,8 +703,6 @@
   (define (other? kind)
     (or (eq? kind 'comment) (eq? kind 'processing-instruction)))
 
-  ;; Splits the current character token: calls space with its leading
-  ;; whitespace, if any, then rest, if any is left, with the text set to it.
   (define (split-space p kind space rest)
     (if (eq? kind 'null-character)
         (rest)
@@ -756,10 +718,6 @@
 
   (define (ignore-space space) (void))
 
-  ;; dispatch
-
-  ;; True when the token goes to the insertion mode (HTML content), false
-  ;; for the rules for foreign content.
   (define (html-content? p kind)
     (or (fx< (parser-top p) 0)
         (eq? kind 'end-of-file)
@@ -835,8 +793,6 @@
                 [(html) (switch! (if (parser-head p) mode-after-head mode-before-head))]
                 [else (next)])
               (next))))))
-
-  ;; the "initial" insertion mode
 
   ;; HTML §13.2.6.4.1, the public identifiers that set quirks mode, as
   ;; prefixes.
@@ -939,8 +895,6 @@
     (parser-mode-set! p mode-before-html)
     (dispatch p kind))
 
-  ;; the "before html" insertion mode
-
   (define (before-html p kind)
     (cond
       [(eq? kind 'doctype) (void)]
@@ -967,8 +921,6 @@
       (parser-mode-set! p mode-before-head)
       (dispatch p kind)))
 
-  ;; the "before head" insertion mode
-
   (define (before-head p kind)
     (cond
       [(characters? kind)
@@ -993,13 +945,9 @@
     (parser-mode-set! p mode-in-head)
     (dispatch p kind))
 
-  ;; the "in head" insertion mode
-
   (define (switch-tokenizer! p state)
     (html-tokenizer-state-set! (parser-tokenizer p) state))
 
-  ;; The generic raw text (state rawtext) and RCDATA (rcdata) element
-  ;; parsing algorithms.
   (define (raw-text-element! p state)
     (insert-token-element! p)
     (switch-tokenizer! p state)
@@ -1061,8 +1009,6 @@
           (parser-template-modes-set! p (cdr modes))))
       (reset-insertion-mode! p)))
 
-  ;; the "in head noscript" insertion mode
-
   (define (in-head-noscript p kind)
     (cond
       [(eq? kind 'doctype) (void)]
@@ -1089,8 +1035,6 @@
     (pop! p)
     (parser-mode-set! p mode-in-head)
     (dispatch p kind))
-
-  ;; the "after head" insertion mode
 
   (define (after-head p kind)
     (cond
@@ -1129,8 +1073,6 @@
     (parser-mode-set! p mode-in-body)
     (dispatch p kind))
 
-  ;; the "in body" insertion mode
-
   (define (in-body p kind)
     (cond
       [(eq? kind 'characters)
@@ -1160,8 +1102,8 @@
       [(form) (not (form-ignored? p))]
       [else #f]))
 
-  ;; The start tag of the HTML element with atom tag: its attributes are the current
-  ;; token's, which has none when it is a br end tag.
+  ;; A br end tag comes here as a br start tag, and its token has no
+  ;; attributes, as the standard requires.
   (define (in-body-start-tag p kind tag)
     (when (start-tag-closes-p? p tag)
       (atom-case tag
@@ -1345,7 +1287,6 @@
        (reconstruct-formatting! p)
        (insert-token-element! p)]))
 
-  ;; The list item steps of an li (a and b li) or dd or dt (dd, dt) start tag.
   (define (list-item-steps! p a b)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
@@ -1420,7 +1361,6 @@
       [(br) (in-body-start-tag p 'start-tag (atom br))]
       [else (any-other-end-tag! p tag (parser-tag-name p))]))
 
-  ;; "Any other end tag" in the "in body" insertion mode.
   (define (any-other-end-tag! p tag name)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
@@ -1433,8 +1373,6 @@
               [(flag? node flag-special) (void)]
               [else (loop (fx- k 1))]))))))
 
-  ;; The adoption agency algorithm for subject, the atom of a formatting
-  ;; element's tag.
   (define (adoption-agency! p subject)
     (let ([node (current p)])
       (if (and (is? node subject) (not (node-formatting? node)))
@@ -1458,8 +1396,6 @@
                                       (adopt! p fe fe-index fk fb-index)
                                       (outer (fx+ count 1))))))))))))))))
 
-  ;; The index of the oldest special element newer than the element at k,
-  ;; or -1.
   (define (furthest-block-index p k)
     (let ([stack (parser-stack p)]
           [top (parser-top p)])
@@ -1545,8 +1481,6 @@
       (node-open?-set! fe #f)
       (node-open?-set! new #t)))
 
-  ;; the "text" insertion mode
-
   (define (in-text p kind)
     (cond
       [(eq? kind 'characters) (insert-text! p (parser-text p))]
@@ -1558,8 +1492,6 @@
        (pop! p)
        (parser-mode-set! p (parser-original-mode p))]
       [else (void)]))
-
-  ;; the "in table" insertion mode
 
   (define (in-table p kind)
     (cond
@@ -1642,8 +1574,6 @@
     (in-body p kind)
     (parser-foster?-set! p #f))
 
-  ;; the "in table text" insertion mode
-
   (define (in-table-text p kind)
     (cond
       [(eq? kind 'null-character) (void)]
@@ -1669,8 +1599,6 @@
                    (parser-foster?-set! p #f))))))
        (parser-mode-set! p (parser-original-mode p))
        (dispatch p kind)]))
-
-  ;; the "in caption" insertion mode
 
   (define (close-caption! p)
     (let ([k (scope-index p (atom caption) flag-table-scope)])
@@ -1699,8 +1627,6 @@
          [(body col colgroup html tbody td tfoot th thead tr) (void)]
          [else (in-body p kind)])]
       [else (in-body p kind)]))
-
-  ;; the "in column group" insertion mode
 
   (define (in-column-group p kind)
     (cond
@@ -1734,8 +1660,6 @@
       (pop! p)
       (parser-mode-set! p mode-in-table)
       (dispatch p kind)))
-
-  ;; the "in table body" insertion mode
 
   (define table-body-context (list (atom tbody) (atom tfoot) (atom thead)))
 
@@ -1775,8 +1699,6 @@
            [else (in-table p kind)]))]
       [else (in-table p kind)]))
 
-  ;; the "in row" insertion mode
-
   (define (in-row p kind)
     (define (close-row!)
       (and (in-scope? p (atom tr) flag-table-scope)
@@ -1810,8 +1732,6 @@
            [(body caption col colgroup html td th) (void)]
            [else (in-table p kind)]))]
       [else (in-table p kind)]))
-
-  ;; the "in cell" insertion mode
 
   (define (close-cell! p)
     (generate-implied-end-tags! p 0)
@@ -1848,8 +1768,6 @@
          [else (in-body p kind)])]
       [else (in-body p kind)]))
 
-  ;; the "in template" insertion mode
-
   (define (in-template p kind)
     (define (switch! mode)
       (let ([modes (parser-template-modes p)])
@@ -1880,9 +1798,6 @@
          (dispatch p kind))]
       [else (in-body p kind)]))
 
-  ;; the "after body" insertion mode
-
-  ;; Processes whitespace as in body, keeping the rest of the text.
   (define (space-in-body! p space)
     (let ([saved (parser-text p)])
       (parser-text-set! p space)
@@ -1911,8 +1826,6 @@
   (define (after-body-anything p kind)
     (parser-mode-set! p mode-in-body)
     (dispatch p kind))
-
-  ;; the "in frameset" and "after frameset" insertion modes
 
   (define (insert-space-only! p kind)
     (when (eq? kind 'characters)
@@ -1954,8 +1867,6 @@
          (parser-mode-set! p mode-after-after-frameset))]
       [else (void)]))
 
-  ;; the "after after body" and "after after frameset" insertion modes
-
   (define (after-after-body p kind)
     (cond
       [(other? kind) (insert-other! p kind (parser-document p))]
@@ -1981,8 +1892,6 @@
          [(noframes) (in-head p kind)]
          [else (void)])]
       [else (void)]))
-
-  ;; foreign content
 
   (define (breakout-start-tag? p)
     (or (foreign-content-breakout-element? (parser-tag-name p))
@@ -2018,8 +1927,6 @@
            [else (foreign-end-tag! p kind tag (parser-tag-name p))]))]
       [else (process-in-mode p kind)]))
 
-  ;; Pops until the current node is HTML or an integration point, then
-  ;; processes the token as HTML content.
   (define (foreign-breakout! p kind)
     (let loop ()
       (let ([node (current p)])
@@ -2029,7 +1936,6 @@
           (loop))))
     (process-in-mode p kind))
 
-  ;; "Any other end tag" in foreign content.
   (define (foreign-end-tag! p kind tag name)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
@@ -2041,8 +1947,6 @@
                   (if (eq? (node-namespace (vector-ref stack k)) 'html)
                       (process-in-mode p kind)
                       (loop k)))))))))
-
-  ;; running
 
   (define (process-token! p kind)
     (let ([kind (if (and (eq? kind 'characters)
@@ -2081,8 +1985,6 @@
                    (not (eq? (node-namespace (adjusted-current p)) 'html))))
             (loop))))))
 
-  ;; freezing
-
   (define (text-string data)
     (if (string? data) data (apply string-append (reverse data))))
 
@@ -2090,9 +1992,8 @@
     (let ([data (leaf-data leaf)])
       (leaf-data-set! leaf (if (string? data) (list str data) (cons str data)))))
 
-  ;; The (html tree) children of parent, adjacent text merged. Each child is
-  ;; unlinked once frozen, so that the collections the frozen tree's
-  ;; allocation causes do not copy the nodes it replaces.
+  ;; Each child is unlinked once frozen, so that the collections the frozen
+  ;; tree's allocation causes do not copy the nodes it replaces.
   (define (freeze-children p parent)
     (let ([last (node-last parent)])
       (node-first-set! parent #f)
@@ -2131,16 +2032,13 @@
     (parser-place-before-set! p #f)
     (parser-sorted-set! p #f))
 
-  ;; entry points
-
   (define (check-options who options)
     (unless (and (enum-set? options)
                  (enum-set-subset? options (enum-set-universe (html-read-options))))
       (assertion-violationf who "~s is not a set of html-read-options" options)))
 
-  ;; The UTF-8 bytes of source and the index of the first one to read: a byte
-  ;; order mark leading bytes is skipped, as decoding UTF-8 does; a string
-  ;; is already decoded.
+  ;; Decoding UTF-8 bytes skips a leading byte order mark; a string is
+  ;; already decoded, so its U+FEFF is text.
   (define (source-bytes who source)
     (cond
       [(bytevector? source)
@@ -2154,7 +2052,6 @@
       [(string? source) (values (string->utf8 source) 0)]
       [else (assertion-violationf who "~s is neither a bytevector nor a string" source)]))
 
-  ;; Reports the nesting limit's offset in characters for string input.
   (define (with-string-offsets source thunk)
     (if (string? source)
         (guard (c [(html-nesting-limit-condition? c)
@@ -2202,7 +2099,6 @@
       [(plaintext) (html-tokenizer-state plaintext)]
       [else (html-tokenizer-state data)]))
 
-  ;; context is an HTML element's name or an html-element.
   (define read-html-fragment
     (case-lambda
       [(source context) (read-html-fragment source context (html-read-options))]

@@ -1,15 +1,12 @@
-;;; Runs the html5lib tokenizer tests and the WPT tree construction tests
-;;; (html5lib format, scripted_*.dat excluded: they need a script engine)
-;;; from checkouts at these commits:
+;;; The counts and the skip lists hold for the suites at these commits:
 ;;;   https://github.com/html5lib/html5lib-tests c777c408b61078ea2eb4acefc2535f54dbc8b28a
 ;;;   https://github.com/web-platform-tests/wpt 260bb4c1d97dd0d582164952bea9b31dbe56a60a
-;;; It exits with status 1 when a test fails or when the tests it skips are
-;;; not exactly those listed below. A test's id is FILE#N, the Nth test of
-;;; FILE, followed by the initial state for a tokenizer test run in several.
 
 (import (chezscheme) (json) (html tokenizer) (html tree) (html read))
 
-;; Tokenizer tests not run, by reason.
+;; A test's id is FILE#N, the Nth test of FILE, followed by the initial
+;; state for a tokenizer test run in several. The runner fails when the
+;; tests skipped are not exactly these.
 (define tokenizer-skips
   '(("xmlViolationTests: they expect the infoset coercion of the standard's section 13.2.9, not tokens"
      "xmlViolation.test#x1" "xmlViolation.test#x2" "xmlViolation.test#x3"
@@ -18,7 +15,8 @@
      "unicodeCharsProblematic.test#1" "unicodeCharsProblematic.test#2"
      "unicodeCharsProblematic.test#3" "unicodeCharsProblematic.test#4")))
 
-;; Tree construction tests not run, by reason: (id data) entries.
+;; The data is kept with each id, so that a test that moves within its file
+;; fails instead of being skipped.
 (define tree-skips
   '(("selectedcontent takes a clone of the selected option in the DOM's insertion steps, which are not part of tree construction"
      ("webkit02.dat#45" "<select><button><selectedcontent></button><option>X")
@@ -45,14 +43,10 @@
       skips)
     (and (null? unexpected) (null? missing))))
 
-;; The results of one file: its name, the count passed, the ids skipped and
-;; the failures.
 (define-record-type file-results
   (sealed #t)
   (fields file passed skipped failures))
 
-;; Prints the counts per file and in total and the first limit failures;
-;; returns the ids skipped and the count of failures.
 (define (report label results limit show)
   (let ([skipped (apply append (map file-results-skipped results))]
         [failures (apply append (map file-results-failures results))])
@@ -78,8 +72,6 @@
 (define (condition->string e)
   (call-with-string-output-port
     (lambda (port) (if (condition? e) (display-condition e port) (write e port)))))
-
-;;; tokenizer tests
 
 (define initial-states
   '(("Data state" . data)
@@ -121,8 +113,7 @@
                        (html-token-system-id tz) (not (html-token-force-quirks? tz)))
                      out))]))))
 
-;; str with the \uXXXX escapes of a doubleEscaped test replaced; #f when one
-;; is a lone surrogate, which no string holds.
+;; #f when an escape is a lone surrogate, which no string holds.
 (define (unescape str)
   (let ([n (string-length str)])
     (let loop ([k 0] [out '()])
@@ -139,7 +130,6 @@
 (define (json-null->false x)
   (if (eq? x 'null) #f x))
 
-;; An expected token in the form of tokens, its strings passed through escape.
 (define (expected-token token escape)
   (let ([items (vector->list token)])
     (cond
@@ -225,8 +215,6 @@
       (and (check-skips "html5lib tokenizer tests" tokenizer-skips skipped)
            (zero? failed)))))
 
-;;; tree construction tests
-
 (define (namespace-prefix namespace)
   (case namespace
     [(svg) "svg "]
@@ -236,7 +224,6 @@
     [(xmlns) "xmlns "]
     [else ""]))
 
-;; The nodes as the tests write them.
 (define (tree-dump nodes)
   (call-with-string-output-port
     (lambda (out)
@@ -278,8 +265,8 @@
           [else (line level "?" (format "~s" node))]))
       (for-each (lambda (node) (dump node 0)) nodes))))
 
-;; A test: its id, data, context (#f for a document, else the html5lib
-;; context such as "td" or "svg desc"), scripting? and expected dump.
+;; context is #f for a document, else the html5lib context such as "td" or
+;; "svg desc".
 (define-record-type dat-test
   (sealed #t)
   (fields id data context scripting? expected))
@@ -300,7 +287,6 @@
 (define (heading? line)
   (and (fx> (string-length line) 0) (char=? (string-ref line 0) #\#)))
 
-;; The lines up to the next heading, and the rest.
 (define (take-section lines)
   (let loop ([lines lines] [out '()])
     (if (or (null? lines) (heading? (car lines)))
@@ -315,7 +301,6 @@
                 (if (and (> k start) (char-whitespace? (string-ref s (- k 1)))) (loop (- k 1)) k))])
     (substring s start end)))
 
-;; The sections before #document: errors, fragment context, scripting.
 (define (read-options lines context scripting?)
   (let ([head (car lines)])
     (cond
@@ -332,7 +317,6 @@
        (let-values ([(ignored rest) (take-section (cdr lines))])
          (read-options rest context scripting?))])))
 
-;; The expected dump: lines up to an empty line outside quoted text.
 (define (take-document lines)
   (let loop ([lines lines] [out '()] [quote? #f])
     (if (or (null? lines) (and (not quote?) (string=? (car lines) "")))
@@ -366,7 +350,6 @@
                  tests)
            (fx+ k 1)))])))
 
-;; The context element of an html5lib context: "td", "svg desc", "math mi".
 (define (context-element context)
   (let loop ([k 0])
     (cond
@@ -414,6 +397,7 @@
     (newline)
     (printf "expected:\n~aactual:\n~a\n" (dat-test-expected test) (cadr failure))))
 
+;; scripted_*.dat need a script engine.
 (define (run-tree-tests wpt-dir)
   (let ([dir (string-append wpt-dir "/html/syntax/parsing/resources")])
     (let-values ([(skipped failed)

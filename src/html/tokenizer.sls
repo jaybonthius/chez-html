@@ -8,7 +8,7 @@
     html-token-self-closing? html-token-data html-token-public-id html-token-system-id
     html-token-force-quirks?
     ;; State a tree builder sets between tokens
-    html-tokenizer-state html-tokenizer-states html-tokenizer-state-set!
+    html-tokenizer-state html-tokenizer-state-set!
     html-tokenizer-last-start-tag-set! html-tokenizer-cdata-allowed-set!)
   (import (chezscheme) (html entities) (html names) (html tree))
 
@@ -101,8 +101,6 @@
       (assertion-violationf 'html-tokenizer-cdata-allowed-set! "~s is not a boolean" allowed?))
     (tokenizer-cdata-allowed?-set! tz allowed?))
 
-  ;; tokens
-
   (define (emit-characters! tz str)
     (token-kind-set! tz 'characters)
     (token-data-set! tz str))
@@ -110,8 +108,6 @@
   (define (emit-comment-data! tz str)
     (token-kind-set! tz 'comment)
     (token-data-set! tz str))
-
-  ;; bytes
 
   (define (ascii c) (char->integer c))
 
@@ -150,8 +146,6 @@
 
   (define (after-cr buf j)
     (if (fx= (bytevector-u8-ref buf (fx+ j 1)) (ascii #\newline)) (fx+ j 2) (fx+ j 1)))
-
-  ;; byte classes
 
   (define class-plain 0)
   (define class-nul 1)
@@ -226,8 +220,6 @@
     (make-name-table '(#\space #\newline #\tab #\page #\return #\/ #\>)))
   (define attribute-name-class
     (make-name-table '(#\space #\newline #\tab #\page #\return #\/ #\> #\=)))
-
-  ;; UTF-8
 
   ;; The code point of the UTF-8 sequence at k, before e, and the index after
   ;; it; an ill-formed sequence is -1 and ends before the first byte that
@@ -309,8 +301,6 @@
     (let-values ([(code next) (decode-sequence bv k e)])
       (values next (fx>= code 0))))
 
-  ;; scratch: text rewritten for character references, CR and NUL
-
   (define (scratch-reserve! tz n)
     (let ([scratch (tokenizer-scratch tz)]
           [need (fx+ (tokenizer-fill tz) n)])
@@ -362,14 +352,10 @@
         (well-formed-range->string (tokenizer-scratch tz) 0 (tokenizer-fill tz))
         (decode-replacing (tokenizer-scratch tz) 0 (tokenizer-fill tz))))
 
-  ;; Copies buf[seg, j) to the scratch, emptying it first when the current
-  ;; run has not been rewritten yet.
   (define (rewrite-segment! tz rewritten? buf seg j)
     (unless rewritten? (tokenizer-fill-set! tz 0))
     (scratch-append! tz buf seg j))
 
-  ;; The string of buf[s, e) after input preprocessing (CR and CR LF as LF),
-  ;; with NUL as U+FFFD when replace-nul?.
   (define (span-string tz buf s e replace-nul?)
     (let scan ([k s] [ascii? #t])
       (cond
@@ -397,16 +383,16 @@
                  (scratch->string tz (well-formed? buf s e)))))]
         [else (scan (fx+ k 1) (and ascii? (fx< (bytevector-u8-ref buf k) #x80)))])))
 
-  ;; Names: ASCII upper case folds to lower case and NUL becomes U+FFFD, one
-  ;; character for one, so the string is fixed in place.
   ;; A known name is the string (html names) holds for it, shared by every
   ;; token that names it.
   (define (name-string buf s e fold? ascii?)
-    (let ([atom (if ascii? (bytes-atom buf s e) 0)])
-      (if (fx> atom 0)
-          (atom-name atom)
+    (let ([known (if ascii? (bytes-atom buf s e) 0)])
+      (if (fx> known 0)
+          (atom-name known)
           (fresh-name-string buf s e fold? ascii?))))
 
+  ;; Folding ASCII upper case and replacing NUL by U+FFFD change one
+  ;; character for one, so the string is fixed in place.
   (define (fresh-name-string buf s e fold? ascii?)
     (let ([str (if ascii? (well-formed-range->string buf s e) (utf8-range->string buf s e))])
       (when fold?
@@ -421,8 +407,6 @@
               (loop (fx+ k 1))))))
       str))
 
-  ;; Index of the byte that ends the name from k: a stop of table, or the end
-  ;; of input; whether the name needs folding; and whether it is ASCII.
   (define (scan-name buf end k table)
     (let loop ([k k] [fold? #f] [ascii? #t])
       (let ([c (bytevector-u8-ref table (bytevector-u8-ref buf k))])
@@ -432,8 +416,6 @@
           [(fx= c name-high) (loop (fx+ k 1) fold? #f)]
           [(and (fx= c name-nul) (fx< k end)) (loop (fx+ k 1) #t ascii?)]
           [else (values k fold? ascii?)]))))
-
-  ;; character references
 
   (define windows-1252-c1
     '#vfx(#x20ac #x81 #x201a #x0192 #x201e #x2026 #x2020 #x2021 #x02c6 #x2030 #x0160
@@ -454,8 +436,6 @@
       [(and (fx>= b (ascii #\A)) (fx<= b (ascii #\F))) (fx- b (fx- (ascii #\A) 10))]
       [else -1]))
 
-  ;; From k, after &#: the index after the reference and its code point, or
-  ;; -1 when it has no digits.
   (define (match-numeric-reference buf k)
     (let* ([b (bytevector-u8-ref buf k)]
            [hex? (or (fx= b (ascii #\x)) (fx= b (ascii #\X)))]
@@ -523,8 +503,6 @@
             (fxvector-ref entity-value-start k)
             (fxvector-ref entity-value-start (fx+ k 1))))))
 
-  ;; text
-
   (define text-data 0)
   (define text-rcdata 1)
   (define text-rawtext 2)
@@ -538,9 +516,6 @@
     (let ([b (bytevector-u8-ref buf k)])
       (or (alpha? b) (fx= b (ascii #\/)) (fx= b (ascii #\!)) (fx= b (ascii #\?)))))
 
-  ;; The index after the name of the end tag at j, a <, when it is an
-  ;; appropriate end tag (its name, ASCII letters, is the last start tag's,
-  ;; followed by whitespace, / or >); otherwise -1.
   (define (appropriate-end-tag tz buf j)
     (let ([name (tokenizer-last-start-tag tz)])
       (if (or (not name) (not (fx= (bytevector-u8-ref buf (fx+ j 1)) (ascii #\/))))
@@ -559,9 +534,8 @@
                         (fx+ s n)
                         -1))))))))
 
-  ;; A character token from i, which starts no tag of the state: character
-  ;; references are decoded in data and RCDATA, NUL ends data text (it is a
-  ;; token of its own) and becomes U+FFFD in the others.
+  ;; NUL ends text in the data state, where the tree builder treats it as a
+  ;; token of its own; the other states make it U+FFFD.
   (define (scan-text tz i mode table)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])
@@ -598,8 +572,6 @@
              (scratch-append-code-point! tz #xfffd)
              (loop (fx+ j 1) (fx+ j 1) #t well-formed?)])))))
 
-  ;; script data
-
   (define script-plain 0)
   (define script-escaped 1)
   (define script-escaped-dash 2)
@@ -611,25 +583,20 @@
   (define (skip-letters buf k)
     (if (alpha? (bytevector-u8-ref buf k)) (skip-letters buf (fx+ k 1)) k))
 
-  ;; buf[s, e) is "script", ASCII case-insensitively, followed by whitespace,
-  ;; / or >.
   (define (script-tag-at? buf s e)
     (and (fx= (fx- e s) 6)
          (bytes-match-ci? buf s "script")
          (let ([b (bytevector-u8-ref buf e)])
            (or (space? b) (fx= b (ascii #\/)) (fx= b (ascii #\>))))))
 
-  ;; The state after a character with no meaning of its own in state: dash
-  ;; runs end.
   (define (script-other state)
     (cond
       [(fx<= state script-escaped) state]
       [(fx<= state script-escaped-dash-dash) script-escaped]
       [else script-double]))
 
-  ;; A script data character token from i up to an appropriate end tag that
-  ;; is not double escaped, or the end of input. The escape states are
-  ;; tracked only to find that end tag.
+  ;; The escape states are tracked only to find the end tag that ends the
+  ;; script.
   (define (scan-script tz i)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])
@@ -673,7 +640,6 @@
              j]
             [else (loop (fx+ j 1) (script-other state))])))))
 
-  ;; CDATA section: a character token up to ]]>, NUL or the end of input.
   (define (scan-cdata tz i)
     (let ([buf (tokenizer-buf tz)])
       (let loop ([j i])
@@ -690,8 +656,6 @@
             [else
              (emit-characters! tz (span-string tz buf i j #f))
              j])))))
-
-  ;; tags
 
   ;; attributes, newest first, hold duplicate names only when there are more
   ;; than pairwise-attribute-limit (scan-attributes).
@@ -710,8 +674,6 @@
     (token-name-set! tz name)
     (token-self-closing?-set! tz self-closing?))
 
-  ;; The string of buf[s, e), or of the scratch and buf[seg, e) when
-  ;; rewritten?.
   (define (finish-value tz buf s seg e rewritten? well-formed?)
     (cond
       [rewritten?
@@ -720,9 +682,6 @@
       [well-formed? (well-formed-range->string buf s e)]
       [else (decode-replacing buf s e)]))
 
-  ;; The attribute value from i, after its opening quote, through the closing
-  ;; quote table classes as class-quote: the index after it and the value (#f
-  ;; unless keep?); or -1 at the end of input.
   (define (scan-quoted-value tz buf end i table keep?)
     (let loop ([j i] [seg i] [rewritten? #f] [well-formed? #t])
       (let* ([j (skip-plain buf table j)]
@@ -753,8 +712,6 @@
            (scratch-append-code-point! tz #xfffd)
            (loop (fx+ j 1) (fx+ j 1) #t well-formed?)]))))
 
-  ;; The unquoted attribute value from i: the index of the whitespace or >
-  ;; that ends it and the value (#f unless keep?); or -1 at the end of input.
   (define (scan-unquoted-value tz buf end i keep?)
     (let loop ([j i] [seg i] [rewritten? #f] [well-formed? #t])
       (let* ([j (skip-plain buf unquoted-class j)]
@@ -784,10 +741,7 @@
          (or (string=? (html-attribute-name (car attributes)) name)
              (attribute-named? name (cdr attributes)))))
 
-  ;; The attributes of the tag named name from i, after its name, through its
-  ;; >; returns the index after it, or the end of input, where the tag is
-  ;; dropped. The first of attributes with one name is kept; end tags keep
-  ;; none. Names are compared as they are read up to pairwise-attribute-limit
+  ;; Names are compared as they are read up to pairwise-attribute-limit
   ;; attributes, which bounds that cost; the rest are compared when the tag
   ;; is emitted.
   (define (scan-attributes tz i name start?)
@@ -840,7 +794,6 @@
                         (fx+ count 1))]
                      [else (loop next attributes count)]))))])))))
 
-  ;; The tag whose name starts at i.
   (define (scan-tag tz i start?)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])
@@ -848,8 +801,6 @@
         (if (fx>= e end)
             end
             (scan-attributes tz e (name-string buf i e fold? ascii?) start?)))))
-
-  ;; comments
 
   (define (emit-comment! tz buf s e next)
     (emit-comment-data! tz (span-string tz buf s e #t))
@@ -872,7 +823,6 @@
   (define held-dash-dash 2)
   (define held-dash-dash-bang 3)
 
-  ;; The comment from s, after <!--, through its end or the end of input.
   (define (scan-comment tz s)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])
@@ -898,9 +848,6 @@
                [(fx>= k end) (emit-comment! tz buf s (fx- k held) k)]
                [else (loop (fx+ k 1) held-none)])))])))
 
-  ;; DOCTYPE
-
-  ;; The DOCTYPE from i, after <!DOCTYPE, through > or the end of input.
   (define (scan-doctype tz i)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)]
@@ -914,7 +861,6 @@
         (token-system-id-set! tz system-id)
         (token-force-quirks?-set! tz quirks?)
         next)
-      ;; bogus DOCTYPE: the rest up to > is ignored
       (define (bogus quirks? k)
         (let loop ([e k])
           (cond
@@ -976,8 +922,6 @@
                [(bytes-match-ci? buf k "system") (before-identifier (fx+ k 6) #f)]
                [else (bogus #t k)]))]))))
 
-  ;; processing instructions
-
   (define (target-start? b)
     (or (alpha? b) (fx= b (ascii #\_))))
 
@@ -1025,9 +969,6 @@
             [(fx>= k end) end]
             [else (loop (fx+ k 1))])))))
 
-  ;; states
-
-  ;; Markup declaration open state, at i after <!.
   (define (scan-markup-declaration tz i)
     (let ([buf (tokenizer-buf tz)])
       (cond
@@ -1063,7 +1004,6 @@
          (fx+ i 1)]
         [else (scan-text tz i text-data data-class)])))
 
-  ;; RCDATA, RAWTEXT and script data: an appropriate end tag, or text.
   (define (next-raw tz i state)
     (let* ([buf (tokenizer-buf tz)]
            [e (if (fx= (bytevector-u8-ref buf i) (ascii #\<)) (appropriate-end-tag tz buf i) -1)])

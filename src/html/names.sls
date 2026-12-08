@@ -46,21 +46,20 @@
 
   (define known-atom-count (fx- (vector-length known-names) 1))
 
-  (define (atom-name atom) (vector-ref known-names atom))
+  (define (atom-name a) (vector-ref known-names a))
 
   (define (bucket length first last)
     (fxand (fx+ (fx* length 7) (fx* first 3) last) 511))
 
   (define buckets
     (let ([v (make-vector 512 '())])
-      (do ([atom 1 (fx+ atom 1)]) ((fx> atom known-atom-count) v)
-        (let* ([name (atom-name atom)]
+      (do ([a 1 (fx+ a 1)]) ((fx> a known-atom-count) v)
+        (let* ([name (atom-name a)]
                [n (string-length name)]
                [k (bucket n (char->integer (string-ref name 0))
                     (char->integer (string-ref name (fx- n 1))))])
-          (vector-set! v k (cons atom (vector-ref v k)))))))
+          (vector-set! v k (cons a (vector-ref v k)))))))
 
-  ;; The atom of name, or 0.
   (define (name-atom name)
     (let ([n (string-length name)])
       (if (fx= n 0)
@@ -78,8 +77,7 @@
   (define (fold-byte b)
     (if (and (fx>= b 65) (fx<= b 90)) (fx+ b 32) b))
 
-  ;; The atom of the name in bytes s to e, ASCII upper case read as lower
-  ;; case, or 0.
+  ;; ASCII upper case in the bytes matches the lower case of known names.
   (define (bytes-atom bytes s e)
     (let ([n (fx- e s)])
       (if (fx= n 0)

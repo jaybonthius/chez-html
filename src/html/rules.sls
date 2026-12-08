@@ -1,7 +1,7 @@
 (library (html rules)
   (export
     ;; Namespaces
-    html-namespace html-namespaces html-namespace-uri
+    html-namespace html-namespace-uri
     ;; Names
     html-element-names html-attribute-names
     ;; Elements of the HTML syntax
@@ -99,9 +99,9 @@
       set))
 
   (define (name-map pairs)
-    (let ([map (make-hashtable string-hash string=?)])
-      (for-each (lambda (pair) (hashtable-set! map (car pair) (cdr pair))) pairs)
-      map))
+    (let ([table (make-hashtable string-hash string=?)])
+      (for-each (lambda (pair) (hashtable-set! table (car pair) (cdr pair))) pairs)
+      table))
 
   (define (html-element-in? set namespace name)
     (and (eq? namespace 'html) (hashtable-contains? set name)))
