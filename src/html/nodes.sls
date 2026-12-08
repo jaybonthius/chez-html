@@ -1,8 +1,8 @@
 (library (html nodes)
   (export
-    linked? linked-parent linked-parent-set! linked-previous linked-previous-set!
+    linked-parent linked-parent-set! linked-previous linked-previous-set!
     linked-next linked-next-set!
-    container? node-first node-first-set! node-last node-last-set!
+    node-first node-first-set! node-last node-last-set!
     make-element html-element? html-element-namespace html-element-name
     html-element-attributes html-element-attributes-set! html-element-children
     html-element-children-set! node-flags node-flags-set! atom-shift node-atom node-contents

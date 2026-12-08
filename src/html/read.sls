@@ -1988,8 +1988,6 @@
     (linked-previous-set! node #f)
     (linked-next-set! node #f))
 
-  ;; The children of container as a list, adjacent text merged into the
-  ;; first text node of each run; elements among them are finished first.
   (define (finish-children! p container)
     (let ([last (node-last container)])
       (node-first-set! container #f)

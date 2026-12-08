@@ -192,11 +192,9 @@
             (vector-set! buckets b (cons (fx+ known-atom-count 1 k) (vector-ref buckets b)))))
         (name-interner-buckets-set! table buckets))))
 
-  ;; -1 when the bytes hold a NUL, which the tokenizer reads as U+FFFD.
   (define (name-bytes-hash table bytes s e)
     (folded-bytes-hash (name-interner-key table) bytes s e))
 
-  ;; Bytes s to e are an ASCII name, upper case read as lower case.
   (define (interned-bytes-atom table hash bytes s e)
     (define (same? key)
       (and (fx= (bytevector-length key) (fx- e s))
