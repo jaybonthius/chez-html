@@ -659,7 +659,7 @@
             (insert-before! (parser-place-parent p) node (parser-place-before p))))))
 
   ;; The attributes html and body start tags add are joined to the element's
-  ;; when the tree is frozen (merged-attributes), where dropping those it
+  ;; when the element is finished (merged-attributes), where dropping those it
   ;; already has costs one sort instead of a search for each.
   (define (merge-attributes! p element)
     (let ([attributes (token-attributes p)])
@@ -2010,8 +2010,8 @@
             (list contents))
           (finish-children! p node))))
 
-  ;; Drops what the parse needed and the frozen tree does not, so that the
-  ;; collector need not copy it while the tree is frozen.
+  ;; Drops what the parse needed and the tree does not, so that collections
+  ;; while the last elements are finished need not copy it.
   (define (release-parse-state! p)
     (parser-tokenizer-set! p #f)
     (parser-stack-set! p '#())
