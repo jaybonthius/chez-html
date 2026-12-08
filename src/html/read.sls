@@ -513,22 +513,37 @@
         0 attributes)))
 
   ;; Noah's Ark, HTML §13.2.4.3.
+  ;; An entry's signature is computed when an element of its name is first
+  ;; compared with it, as most formatting start tags meet none: an a start
+  ;; tag closes the a before it.
+  (define unknown-signature (most-negative-fixnum))
+
+  (define (entry-signature p k)
+    (let ([signature (fxvector-ref (parser-signatures p) k)])
+      (if (fx= signature unknown-signature)
+          (let ([signature (attributes-signature p
+                             (html-element-attributes (vector-ref (parser-formatting p) k)))])
+            (fxvector-set! (parser-signatures p) k signature)
+            signature)
+          signature)))
+
   (define (push-formatting! p node)
-    (let ([entries (parser-formatting p)]
-          [signatures (parser-signatures p)]
-          [signature (attributes-signature p (html-element-attributes node))])
-      (let loop ([k (fx- (parser-formatting-count p) 1)] [count 0] [earliest -1])
+    (let ([entries (parser-formatting p)])
+      (let loop ([k (fx- (parser-formatting-count p) 1)] [count 0] [earliest -1] [signature #f])
         (let ([entry (and (fx>= k 0) (vector-ref entries k))])
           (if entry
-              (if (and (fx= (fxvector-ref signatures k) signature)
-                       (fx= (node-atom entry) (node-atom node))
-                       (eq? (html-element-namespace entry) 'html)
-                       (same-attributes? entry node))
-                  (loop (fx- k 1) (fx+ count 1) k)
-                  (loop (fx- k 1) count earliest))
-              (when (fx>= count 3)
-                (formatting-remove-at! p earliest)))))
-      (formatting-push! p node signature)))
+              (if (and (fx= (node-atom entry) (node-atom node))
+                       (eq? (html-element-namespace entry) 'html))
+                  (let ([signature (or signature
+                                       (attributes-signature p (html-element-attributes node)))])
+                    (if (and (fx= (entry-signature p k) signature) (same-attributes? entry node))
+                        (loop (fx- k 1) (fx+ count 1) k signature)
+                        (loop (fx- k 1) count earliest signature)))
+                  (loop (fx- k 1) count earliest signature))
+              (begin
+                (when (fx>= count 3)
+                  (formatting-remove-at! p earliest))
+                (formatting-push! p node (or signature unknown-signature))))))))
 
   (define (clear-formatting-to-marker! p)
     (let loop ()
