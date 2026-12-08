@@ -3,14 +3,159 @@
   (export
     read-html read-html-fragment
     html-read-option html-read-options
-    &html-nesting-limit html-nesting-limit-condition? html-nesting-limit-offset)
-  (import (chezscheme) (html rules) (html tree) (html nodes) (html tokenizer) (html names))
+    &html-nesting-limit html-nesting-limit-condition? html-nesting-limit-offset
+    &html-element-limit html-element-limit-condition? html-element-limit-offset
+    make-html-document html-document? html-document-children
+    make-html-doctype html-doctype? html-doctype-name html-doctype-public-id
+    html-doctype-system-id
+    make-html-element html-element? html-element-namespace html-element-name
+    html-element-attributes html-element-children
+    make-html-template-contents html-template-contents? html-template-contents-children
+    make-html-text html-text? html-text-data
+    make-html-comment html-comment? html-comment-data
+    make-html-processing-instruction html-processing-instruction?
+    html-processing-instruction-target html-processing-instruction-data
+    html-node?)
+  (import (chezscheme) (html rules) (html tokenizer) (html names))
 
   (define-enumeration html-read-option (scripting) html-read-options)
 
   (define-condition-type &html-nesting-limit &error
     make-html-nesting-limit-condition html-nesting-limit-condition?
     (offset html-nesting-limit-offset))
+
+  (define-condition-type &html-element-limit &error
+    make-html-element-limit-condition html-element-limit-condition?
+    (offset html-element-limit-offset))
+
+  ;; The tree builder moves nodes (the adoption agency, foster parenting), so
+  ;; it links each node to its parent and siblings and each parent to its
+  ;; first and last child. The records it builds are the tree it returns:
+  ;; the collector copies every object that survives, so one record per node
+  ;; costs less than a builder node and a separate node of the tree. The
+  ;; builder clears the links of the nodes it has finished, so that keeping
+  ;; one node does not keep the whole tree. The types are opaque and this
+  ;; library exports none of their mutators, so that callers cannot reach
+  ;; the mutable fields through record-rtd and record-mutator.
+  (define-record-type linked
+    (opaque #t)
+    (fields (mutable parent) (mutable previous) (mutable next)))
+
+  (define-record-type container
+    (parent linked)
+    (fields (mutable first node-first node-first-set!) (mutable last node-last node-last-set!)))
+
+  ;; flags holds, from bit atom-shift up, the atom of the element's start
+  ;; tag name: a field of its own would make every element two words
+  ;; longer, as records take an even number of words.
+  (define-record-type (html-element make-element html-element?)
+    (parent container)
+    (sealed #t)
+    (fields (immutable namespace html-element-namespace)
+      (immutable name html-element-name)
+      (mutable attributes html-element-attributes html-element-attributes-set!)
+      (mutable children html-element-children html-element-children-set!)
+      (mutable flags node-flags node-flags-set!)
+      (mutable contents node-contents node-contents-set!)))
+
+  (define atom-shift 20)
+
+  (define (node-atom element)
+    (fxsrl (node-flags element) atom-shift))
+
+  ;; An HTML template element holds its contents in one of these, its only
+  ;; child, so that code walking the children of elements passes over the
+  ;; contents, which browsers do not render.
+  (define-record-type (html-template-contents make-template-contents html-template-contents?)
+    (parent container)
+    (sealed #t)
+    (fields (mutable children html-template-contents-children
+              html-template-contents-children-set!)
+      (immutable template contents-template)))
+
+  (define-record-type document-node
+    (parent container)
+    (sealed #t))
+
+  (define-record-type (html-text make-text html-text?)
+    (parent linked)
+    (sealed #t)
+    (fields (mutable data html-text-data html-text-data-set!)))
+
+  (define-record-type (html-comment make-comment html-comment?)
+    (parent linked)
+    (sealed #t)
+    (fields (immutable data html-comment-data)))
+
+  (define-record-type (html-processing-instruction make-processing-instruction
+                        html-processing-instruction?)
+    (parent linked)
+    (sealed #t)
+    (fields (immutable target html-processing-instruction-target)
+      (immutable data html-processing-instruction-data)))
+
+  ;; A missing identifier is #f, which the standard tells apart from "".
+  (define-record-type (html-doctype make-doctype html-doctype?)
+    (parent linked)
+    (sealed #t)
+    (fields (immutable name html-doctype-name) (immutable public-id html-doctype-public-id)
+      (immutable system-id html-doctype-system-id)))
+
+  (define-record-type (html-document make-document html-document?)
+    (opaque #t)
+    (sealed #t)
+    (fields (immutable children html-document-children)))
+
+  (define (html-node? x)
+    (or (html-element? x) (html-text? x) (html-comment? x) (html-processing-instruction? x)
+        (html-template-contents? x)))
+
+  (define (check who ok? value what)
+    (unless (ok? value) (assertion-violationf who "~s is not ~a" value what)))
+
+  (define (check-list who ok? items what)
+    (unless (and (list? items) (for-all ok? items))
+      (assertion-violationf who "~s is not a list of ~a" items what)))
+
+  (define (optional-string? x) (or (not x) (string? x)))
+
+  (define (element-namespace? x) (memq x '(html svg mathml)))
+
+  (define (make-html-document children)
+    (check-list 'make-html-document
+      (lambda (x) (or (html-node? x) (html-doctype? x))) children
+      "nodes and doctypes")
+    (make-document (list-copy children)))
+
+  (define (make-html-doctype name public-id system-id)
+    (check 'make-html-doctype string? name "a string")
+    (check 'make-html-doctype optional-string? public-id "a string or #f")
+    (check 'make-html-doctype optional-string? system-id "a string or #f")
+    (make-doctype #f #f #f name public-id system-id))
+
+  (define (make-html-element namespace name attributes children)
+    (check 'make-html-element element-namespace? namespace "html, svg or mathml")
+    (check 'make-html-element string? name "a string")
+    (check-list 'make-html-element html-attribute? attributes "attributes")
+    (check-list 'make-html-element html-node? children "nodes")
+    (make-element #f #f #f #f #f namespace name (list-copy attributes) (list-copy children) 0 #f))
+
+  (define (make-html-template-contents children)
+    (check-list 'make-html-template-contents html-node? children "nodes")
+    (make-template-contents #f #f #f #f #f (list-copy children) #f))
+
+  (define (make-html-text data)
+    (check 'make-html-text string? data "a string")
+    (make-text #f #f #f data))
+
+  (define (make-html-comment data)
+    (check 'make-html-comment string? data "a string")
+    (make-comment #f #f #f data))
+
+  (define (make-html-processing-instruction target data)
+    (check 'make-html-processing-instruction string? target "a string")
+    (check 'make-html-processing-instruction string? data "a string")
+    (make-processing-instruction #f #f #f target data))
 
   ;; The stack of open elements and the list of active formatting elements
   ;; hold at most this many entries, so that every search of either is
@@ -77,15 +222,18 @@
       (if (mathml-text-integration-point? namespace name) flag-text-point 0)
       (if (html-integration-point? namespace name encoding) flag-html-point 0)))
 
-  (define (new-element namespace tag flags name attributes)
+  (define (new-element p namespace tag flags name attributes)
+    (let ([left (fx- (parser-elements-left p) 1)])
+      (when (fx< left 0) (raise-element-limit-error p))
+      (parser-elements-left-set! p left))
     (let ([node (make-element #f #f #f #f #f namespace name attributes '()
                   (fxior flags (fxsll tag atom-shift)) #f)])
       (when (and (fx= tag (atom template)) (eq? namespace 'html))
         (node-contents-set! node (make-template-contents #f #f #f #f #f '() node)))
       node))
 
-  (define (clone-element node)
-    (new-element (html-element-namespace node) (node-atom node)
+  (define (clone-element p node)
+    (new-element p (html-element-namespace node) (node-atom node)
       (fxand (node-flags node) category-flags)
       (html-element-name node) (list-copy (html-element-attributes node))))
 
@@ -183,9 +331,16 @@
       (mutable text) (mutable tag) (mutable tag-name)
       (mutable pending) (mutable pending-space?) (mutable pending-start)
       (mutable place-parent) (mutable place-before)
-      (mutable merged) key (mutable signatures)))
+      (mutable merged) key (mutable signatures) (mutable elements-left)))
 
-  (define (new-parser who tz scripting?)
+  ;; Reconstructing the active formatting elements and the adoption agency
+  ;; create elements without input: 12 bytes can reopen 500 formatting
+  ;; elements, so a megabyte could build 50 million. A parse may create as
+  ;; many elements as its input has bytes, and 65,536 more; real documents
+  ;; create under one for every five bytes.
+  (define element-allowance 65536)
+
+  (define (new-parser who tz scripting? input-length)
     (make-parser who tz scripting? (make-document-node #f #f #f #f #f)
       mode-initial mode-initial
       (make-vector 64 #f) -1
@@ -196,7 +351,7 @@
       "" 0 #f
       '() #t 0
       #f #f
-      '() (random-key) (make-fxvector 16 0)))
+      '() (random-key) (make-fxvector 16 0) (fx+ input-length element-allowance)))
 
   (define (token-attributes p)
     (html-token-attributes (parser-tokenizer p)))
@@ -237,20 +392,30 @@
         str
         (list->string (filter space-char? (string->list str)))))
 
-  ;; Raised at the token that would open an element or formatting entry past
-  ;; max-open-elements; for text in a table, which opens elements only when
-  ;; the token after it ends it, at the text.
+  ;; Text in a table opens elements only when the token after it ends it,
+  ;; so a limit it crosses is reported at the text.
+  (define (offending-offset p)
+    (if (fx= (parser-mode p) mode-in-table-text)
+        (parser-pending-start p)
+        (html-token-start (parser-tokenizer p))))
+
+  (define (limit-condition make-limit who message offset unit)
+    (condition
+      (make-limit offset)
+      (make-who-condition who)
+      (make-message-condition (format "~a at ~a ~a" message unit offset))
+      (make-irritants-condition (list offset))))
+
+  (define nesting-message (format "elements nested deeper than ~a" max-open-elements))
+  (define element-message "more elements than the input allows")
+
   (define (raise-nesting-error p)
-    (let ([offset (if (fx= (parser-mode p) mode-in-table-text)
-                      (parser-pending-start p)
-                      (html-token-start (parser-tokenizer p)))])
-      (raise
-        (condition
-          (make-html-nesting-limit-condition offset)
-          (make-who-condition (parser-who p))
-          (make-message-condition
-            (format "elements nested deeper than ~a at byte ~a" max-open-elements offset))
-          (make-irritants-condition (list offset))))))
+    (raise (limit-condition make-html-nesting-limit-condition (parser-who p) nesting-message
+             (offending-offset p) "byte")))
+
+  (define (raise-element-limit-error p)
+    (raise (limit-condition make-html-element-limit-condition (parser-who p) element-message
+             (offending-offset p) "byte")))
 
   (define (current p)
     (vector-ref (parser-stack p) (parser-top p)))
@@ -411,9 +576,6 @@
   (define (form-ignored? p)
     (and (parser-form p) (not (parsing-template-contents? p))))
 
-  ;; In the list of active formatting elements, #f is a marker. signatures
-  ;; holds each entry's attribute signature at the same index.
-
   (define (formatting-push! p node signature)
     (let ([n (parser-formatting-count p)])
       (when (fx>= n max-open-elements) (raise-nesting-error p))
@@ -512,7 +674,6 @@
               "")))
         0 attributes)))
 
-  ;; Noah's Ark, HTML §13.2.4.3.
   ;; An entry's signature is computed when an element of its name is first
   ;; compared with it, as most formatting start tags meet none: an a start
   ;; tag closes the a before it.
@@ -566,7 +727,7 @@
               (let create ([k k])
                 (when (fx<= k last)
                   (let* ([entry (vector-ref entries k)]
-                         [node (clone-element entry)])
+                         [node (clone-element p entry)])
                     (insert-element! p node)
                     (push! p node)
                     (node-formatting?-set! entry #f)
@@ -612,7 +773,7 @@
     (insert-before! (parser-place-parent p) node (parser-place-before p)))
 
   (define (insert-html-element! p tag name attributes)
-    (let ([node (new-element 'html tag (html-element-flags tag) name attributes)])
+    (let ([node (new-element p 'html tag (html-element-flags tag) name attributes)])
       (insert-element! p node)
       (push! p node)
       node))
@@ -643,7 +804,7 @@
            [attributes (adjusted-attributes namespace (token-attributes p))]
            [encoding (and (eq? namespace 'mathml) (fx= (parser-tag p) (atom annotation-xml))
                           (attribute-value attributes "encoding"))]
-           [node (new-element namespace (parser-tag p)
+           [node (new-element p namespace (parser-tag p)
                    (foreign-element-flags namespace name encoding) name attributes)])
       (insert-element! p node)
       (push! p node)
@@ -895,7 +1056,7 @@
       [(characters? kind)
        (split-space p kind ignore-space (lambda () (before-html-anything p kind)))]
       [(and (eq? kind 'start-tag) (fx= (parser-tag p) (atom html)))
-       (let ([node (new-element 'html (atom html) (html-element-flags (atom html))
+       (let ([node (new-element p 'html (atom html) (html-element-flags (atom html))
                      (atom-name (atom html)) (token-attributes p))])
          (append-child! (parser-document p) node)
          (push! p node)
@@ -907,7 +1068,7 @@
       [else (before-html-anything p kind)]))
 
   (define (before-html-anything p kind)
-    (let ([node (new-element 'html (atom html) (html-element-flags (atom html))
+    (let ([node (new-element p 'html (atom html) (html-element-flags (atom html))
                   (atom-name (atom html)) '())])
       (append-child! (parser-document p) node)
       (push! p node)
@@ -1082,9 +1243,6 @@
          (in-template p kind))]
       [else (void)]))
 
-  ;; HTML §13.2.6.4.7, the start tags that close a p element in button scope
-  ;; whatever the context; table and form decide by the context, and li, dd
-  ;; and dt close it after the list item steps.
   (define (start-tag-closes-p? p tag)
     (atom-case tag
       [(address article aside blockquote center details dialog dir div dl fieldset figcaption
@@ -1419,7 +1577,7 @@
                       (closed! p node)
                       (inner (fx+ count 1) (fx- k 1) last-node bookmark moved?))
                     (let ([r (formatting-index p node)]
-                          [new (clone-element node)])
+                          [new (clone-element p node)])
                       (vector-set! (parser-formatting p) r new)
                       (node-formatting?-set! node #f)
                       (node-formatting?-set! new #t)
@@ -1438,7 +1596,7 @@
       (unless (or (inclusive-ancestor? last-node parent)
                   (and before (not (eq? (linked-parent before) parent))))
         (insert-before! parent last-node before)))
-    (let ([new (clone-element fe)])
+    (let ([new (clone-element p fe)])
       (let move ()
         (let ([child (node-first fb)])
           (when child
@@ -2057,27 +2215,25 @@
       [else (assertion-violationf who "~s is neither a bytevector nor a string" source)]))
 
   (define (with-string-offsets source thunk)
+    (define (characters-before bytes offset)
+      (let loop ([k 0] [count 0])
+        (if (fx= k offset)
+            count
+            (loop (fx+ k 1)
+              (if (fx= (fxand (bytevector-u8-ref bytes k) #xc0) #x80) count (fx+ count 1))))))
     (if (string? source)
         (guard (c [(html-nesting-limit-condition? c)
-                   (raise (string-offset-condition c (string->utf8 source)))])
+                   (raise (limit-condition make-html-nesting-limit-condition (condition-who c)
+                            nesting-message
+                            (characters-before (string->utf8 source) (html-nesting-limit-offset c))
+                            "character"))]
+                  [(html-element-limit-condition? c)
+                   (raise (limit-condition make-html-element-limit-condition (condition-who c)
+                            element-message
+                            (characters-before (string->utf8 source) (html-element-limit-offset c))
+                            "character"))])
           (thunk))
         (thunk)))
-
-  (define (string-offset-condition c bytes)
-    (let* ([offset (html-nesting-limit-offset c)]
-           [characters (let loop ([k 0] [count 0])
-                         (if (fx= k offset)
-                             count
-                             (loop (fx+ k 1)
-                               (if (fx= (fxand (bytevector-u8-ref bytes k) #xc0) #x80)
-                                   count
-                                   (fx+ count 1)))))])
-      (condition
-        (make-html-nesting-limit-condition characters)
-        (make-who-condition (condition-who c))
-        (make-message-condition
-          (format "elements nested deeper than ~a at character ~a" max-open-elements characters))
-        (make-irritants-condition (list characters)))))
 
   (define read-html
     (case-lambda
@@ -2088,12 +2244,11 @@
          (with-string-offsets source
            (lambda ()
              (let ([p (new-parser 'read-html (make-html-tokenizer bytes start)
-                        (enum-set-member? 'scripting options))])
+                        (enum-set-member? 'scripting options) (fx- (bytevector-length bytes) start))])
                (run! p)
                (release-parse-state! p)
                (make-html-document (finish-children! p (parser-document p)))))))]))
 
-  ;; HTML §13.4, the tokenizer state for the content of a context element.
   (define (context-state name scripting?)
     (atom-case (name-atom name)
       [(title textarea) (html-tokenizer-state rcdata)]
@@ -2116,13 +2271,14 @@
            (lambda ()
              (let* ([scripting? (enum-set-member? 'scripting options)]
                     [tz (make-html-tokenizer bytes start)]
-                    [p (new-parser 'read-html-fragment tz scripting?)]
+                    [p (new-parser 'read-html-fragment tz scripting?
+                         (fx- (bytevector-length bytes) start))]
                     [namespace (if (string? context) 'html (html-element-namespace context))]
                     [name (if (string? context) context (html-element-name context))]
                     [attributes (if (string? context) '() (html-element-attributes context))]
                     [lower-name (list->string (map ascii-downcase-char (string->list name)))]
                     [tag (name-atom lower-name)]
-                    [element (new-element namespace tag
+                    [element (new-element p namespace tag
                                (if (eq? namespace 'html)
                                    (html-element-flags tag)
                                    (foreign-element-flags namespace name
@@ -2143,7 +2299,7 @@
                (finish-children! p root)))))]))
 
   (define (insert-implied-root p)
-    (let ([root (new-element 'html (atom html) (html-element-flags (atom html))
+    (let ([root (new-element p 'html (atom html) (html-element-flags (atom html))
                   (atom-name (atom html)) '())])
       (append-child! (parser-document p) root)
       (push! p root)

@@ -125,9 +125,6 @@
             (mix h key)
             (loop (fx+ k 1) (fx*/wraparound (fxxor h (char->integer (string-ref str k))) key))))))
 
-  ;; One parse's names past the known ones: atoms from known-atom-count + 1,
-  ;; each name's UTF-8 bytes as its key. The hash reads every byte and is
-  ;; keyed per table.
   (define-record-type name-interner
     (sealed #t)
     (fields key (mutable buckets) (mutable keys) (mutable names) (mutable hashes)

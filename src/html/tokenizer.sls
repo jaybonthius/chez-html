@@ -1,16 +1,30 @@
 #!chezscheme
 (library (html tokenizer)
   (export
-    ;; Tokenizer
     make-html-tokenizer html-tokenizer? html-tokenizer-next!
-    ;; The current token
     html-token-kind html-token-start html-token-name html-token-atom html-token-attributes
     html-token-self-closing? html-token-data html-token-public-id html-token-system-id
     html-token-force-quirks?
-    ;; State a tree builder sets between tokens
     html-tokenizer-state html-tokenizer-state-set!
-    html-tokenizer-last-start-tag-set! html-tokenizer-cdata-allowed-set!)
-  (import (chezscheme) (html entities) (html names) (html tree))
+    html-tokenizer-last-start-tag-set! html-tokenizer-cdata-allowed-set!
+    make-html-attribute html-attribute? html-attribute-namespace html-attribute-name
+    html-attribute-value)
+  (import (chezscheme) (html entities) (html names))
+
+  (define-record-type html-attribute
+    (sealed #t)
+    (fields namespace name value)
+    (protocol
+      (lambda (new)
+        (lambda (namespace name value)
+          (unless (memq namespace '(#f xlink xml xmlns))
+            (assertion-violationf 'make-html-attribute "~s is not #f, xlink, xml or xmlns"
+              namespace))
+          (unless (string? name)
+            (assertion-violationf 'make-html-attribute "~s is not a string" name))
+          (unless (string? value)
+            (assertion-violationf 'make-html-attribute "~s is not a string" value))
+          (new namespace name value)))))
 
   (define-enumeration html-tokenizer-state
     (data rcdata rawtext script-data plaintext cdata-section)
@@ -61,8 +75,6 @@
          (make-tokenizer buf end start 0 state-data #f #f (make-bytevector 256) 0
            (make-name-interner) (make-fxvector 1024 0) 0 #f 0 #f 0 '() #f #f #f #f #f))]))
 
-  ;; The index in the tokenizer's bytevector of the current token's first
-  ;; byte.
   (define (html-token-start tz)
     (unless (html-tokenizer? tz)
       (assertion-violationf 'html-token-start "~s is not an HTML tokenizer" tz))
@@ -475,8 +487,6 @@
                 [else (scan (fx+ k 1))]))
             0))))
 
-  ;; From k, after &: the index after the longest named reference and the
-  ;; negated number of its value, or -1 when the & is text.
   (define (match-named-reference buf k attribute?)
     (let ([b (bytevector-u8-ref buf k)])
       (let ([node (if (fx< b 128) (fxvector-ref entity-root-child b) 0)])

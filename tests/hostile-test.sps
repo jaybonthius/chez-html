@@ -20,7 +20,6 @@
                    [t (- (seconds (sstats-cpu used)) (seconds (sstats-gc-cpu used)))])
               (loop (fx+ k 1) (if best (min best t) t))))))))
 
-;; Ordinary prose in paragraphs, the yardstick for throughput.
 (define (plain-document size)
   (let ([bytes (make-bytevector size (char->integer #\space))]
         [unit (string->utf8 "<p>The quick brown fox jumps over the lazy dog.</p>\n")])
@@ -28,7 +27,6 @@
         ((fx> (fx+ k (bytevector-length unit)) size) bytes)
       (bytevector-copy! unit 0 bytes k (bytevector-length unit)))))
 
-;; The bytes the tree keeps, from what the heap holds after collections.
 (define (tree-bytes input)
   (collect (collect-maximum-generation))
   (let* ([before (bytes-allocated)]
@@ -132,10 +130,36 @@
             (put-string port (format "<body ~a=1><html ~a=1>" (colliding-name k) (colliding-name k)))))))
     2000))
 
+;; 500 formatting elements closed by a p end tag are reopened before each
+;; later div, so each 12 bytes of input would create 501 elements.
+(define (reconstructions n)
+  (string-append "<p>" (apply string-append (map (lambda (k) (format "<b id=~a>" k)) (iota 500)))
+    "</p>" (repeat n "<div>x</div>")))
+
+(test "elements past the input's allowance raise, in bounded memory"
+  (for-each
+    (lambda (n)
+      (let ([input (string->utf8 (reconstructions n))])
+        (collect (collect-maximum-generation))
+        (reset-maximum-memory-bytes!)
+        (let* ([base (current-memory-bytes)]
+               [c (guard (c [#t c]) (read-html input) #f)]
+               [peak (- (maximum-memory-bytes) base)])
+          (check (html-element-limit-condition? c))
+          (check (error? c))
+          (check (< 0 (html-element-limit-offset c) (bytevector-length input)))
+          (unless (< peak (+ (* 256 (bytevector-length input)) (expt 2 25)))
+            (printf "~a bytes of input took ~a bytes of memory\n" (bytevector-length input) peak))
+          (check (< peak (+ (* 256 (bytevector-length input)) (expt 2 25)))))))
+    '(10000 80000))
+  (let ([c (guard (c [#t c]) (read-html (reconstructions 10000)))])
+    (check (html-element-limit-condition? c))
+    (check (< 0 (html-element-limit-offset c) (string-length (reconstructions 10000)))))
+  (check (html-document? (read-html (reconstructions 100)))))
+
 (define (long-name k)
   (string-append (make-string 200 #\a) (number->string k)))
 
-;; Sixteen attributes that differ from another tag's only in the last value.
 (define (formatting-tag k name value)
   (call-with-string-output-port
     (lambda (port)

@@ -95,6 +95,12 @@
     (check (eq? (html-element-name (car divs)) (html-element-name (cadr divs))))
     (check-raises assertion-violation? (#2%string-set! (html-element-name (car divs)) 0 #\x))))
 
+(test "the tree's records do not expose their fields to record-rtd"
+  (let ([p (car (html-element-children (body (read-html "<p>x"))))])
+    (check (not (record? p)))
+    (check (not (record? (car (html-element-children p)))))
+    (check (not (record? (read-html "x"))))))
+
 (test "arguments are checked"
   (check-raises assertion-violation? (read-html 'x))
   (check-raises assertion-violation? (read-html "x" '(scripting)))

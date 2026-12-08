@@ -1,17 +1,12 @@
 (library (html rules)
   (export
-    ;; Namespaces
     html-namespace html-namespace-uri
-    ;; Names
     html-element-names html-attribute-names
-    ;; Elements of the HTML syntax
     html-void-element? html-raw-text-element? html-escapable-raw-text-element?
-    ;; Categories of the tree builder
     html-special-element? html-formatting-element?
     html-scope-boundary? html-list-item-scope-boundary? html-button-scope-boundary?
     html-table-scope-boundary?
     html-implied-end-tag-element? html-thoroughly-implied-end-tag-element?
-    ;; Foreign content
     adjusted-svg-element-name adjusted-svg-attribute-name adjusted-mathml-attribute-name
     adjusted-foreign-attribute
     foreign-content-breakout-element? foreign-content-breakout-font-attribute?
