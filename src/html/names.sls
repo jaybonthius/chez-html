@@ -14,9 +14,18 @@
   (meta define known-name-list
     (let ([seen (make-hashtable string-hash string=?)])
       (let loop ([names (append (vector->list html-element-names)
-                                '("annotation-xml" "desc" "foreignobject" "malignmark"
-                                  "mglyph" "mi" "mn" "mo" "ms" "mtext")
-                                (vector->list html-attribute-names))]
+                                (vector->list html-obsolete-element-names)
+                                '("annotation-xml" "desc" "foreignobject" "image" "malignmark"
+                                  "mglyph" "mi" "mn" "mo" "ms" "mtext" "param")
+                                (vector->list html-attribute-names)
+                                (vector->list html-event-handler-attribute-names)
+                                ;; Outside the indexes, but still found in pages or read
+                                ;; by the tree builder.
+                                '("align" "background" "bgcolor" "border" "cellpadding"
+                                  "cellspacing" "clear" "encoding" "face" "frameborder"
+                                  "hspace" "language" "marginheight" "marginwidth" "noshade"
+                                  "nowrap" "onabort" "role" "rules" "scrolling" "text"
+                                  "valign" "vlink" "vspace" "xmlns"))]
                  [out '()])
         (cond
           [(null? names) (reverse out)]
