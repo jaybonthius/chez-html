@@ -54,14 +54,15 @@
     (define (columns row level)
       (let ([bytes (list-ref row 1)] [median (list-ref row 2)] [max (list-ref row 3)]
             [alloc (list-ref row 4)])
-        (format "~a | ~a | ~,0f | ~,1f | ~a" (ms median) (ms max) (/ bytes median 1000.0)
+        (format "~a | ~a | ~a | ~,1f | ~a" (ms median) (ms max) (exact (round (/ bytes median 1000.0)))
           (/ alloc 1e6) (peak-rss level file))))
-    (printf "| ~a | ~,0f | ~a | ~a |\n" (path-root (car a)) (/ (list-ref a 1) 1000.0)
+    (printf "| ~a | ~a | ~a | ~a |\n" (path-root (car a)) (exact (round (/ (list-ref a 1) 1000.0)))
       (columns a 2) (columns b 3)))
   files o2 o3)
 (let ([bytes (apply + (map cadr o2))])
-  (printf "\nAll files: ~,0f MB/s at optimize-level 2, ~,0f MB/s at 3 (total bytes over the sum of medians).\n"
-    (/ bytes (apply + (map caddr o2)) 1000.0) (/ bytes (apply + (map caddr o3)) 1000.0)))
+  (printf "\nAll files: ~a MB/s at optimize-level 2, ~a MB/s at 3 (total bytes over the sum of medians).\n"
+    (exact (round (/ bytes (apply + (map caddr o2)) 1000.0)))
+    (exact (round (/ bytes (apply + (map caddr o3)) 1000.0)))))
 (printf "\n| file | elements | attributes | text chars | comments | doctypes |\n|---|--:|--:|--:|--:|--:|\n")
 (for-each
   (lambda (row)

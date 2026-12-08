@@ -113,23 +113,30 @@
             [(exists (lambda (item) (string=? (name-of item) (name-of (car items)))) kept)
              (loop (cdr items) kept)]
             [else (loop (cdr items) (cons (car items) kept))]))
-        (let* ([numbered (let loop ([items items] [k 0] [out '()])
-                           (if (null? items)
-                               out
-                               (loop (cdr items) (fx+ k 1) (cons (cons k (car items)) out))))]
-               [by-name (list-sort
-                          (lambda (a b)
-                            (let ([na (name-of (cdr a))] [nb (name-of (cdr b))])
-                              (or (string<? na nb) (and (string=? na nb) (fx< (car a) (car b))))))
-                          numbered)]
-               [firsts (let loop ([sorted by-name] [previous #f] [out '()])
-                         (cond
-                           [(null? sorted) out]
-                           [(and previous (string=? (name-of (cdar sorted)) previous))
-                            (loop (cdr sorted) previous out)]
-                           [else
-                            (loop (cdr sorted) (name-of (cdar sorted)) (cons (car sorted) out))]))])
-          (map cdr (list-sort (lambda (a b) (fx< (car a) (car b))) firsts)))))
+        (let* ([items (list->vector items)]
+               [n (vector-length items)]
+               [by-name (let ([indexes (make-vector n)])
+                          (do ([k 0 (fx+ k 1)]) ((fx= k n))
+                            (vector-set! indexes k k))
+                          (vector-sort!
+                            (lambda (i j)
+                              (let ([a (name-of (vector-ref items i))]
+                                    [b (name-of (vector-ref items j))])
+                                (or (string<? a b) (and (string=? a b) (fx< i j)))))
+                            indexes)
+                          indexes)]
+               [keep (make-bytevector n 0)])
+          (do ([k 0 (fx+ k 1)]) ((fx= k n))
+            (let ([i (vector-ref by-name k)])
+              (when (or (fx= k 0)
+                        (not (string=? (name-of (vector-ref items i))
+                                       (name-of (vector-ref items (vector-ref by-name (fx- k 1)))))))
+                (bytevector-u8-set! keep i 1))))
+          (let loop ([k (fx- n 1)] [out '()])
+            (cond
+              [(fx< k 0) out]
+              [(fx= (bytevector-u8-ref keep k) 1) (loop (fx- k 1) (cons (vector-ref items k) out))]
+              [else (loop (fx- k 1) out)])))))
 
   (define-syntax atom
     (lambda (x)
