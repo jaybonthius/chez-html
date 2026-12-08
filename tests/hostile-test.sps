@@ -20,19 +20,46 @@
                    [t (- (seconds (sstats-cpu used)) (seconds (sstats-gc-cpu used)))])
               (loop (fx+ k 1) (if best (min best t) t))))))))
 
+;; Ordinary prose in paragraphs, the yardstick for throughput.
+(define (plain-document size)
+  (let ([bytes (make-bytevector size (char->integer #\space))]
+        [unit (string->utf8 "<p>The quick brown fox jumps over the lazy dog.</p>\n")])
+    (do ([k 0 (fx+ k (bytevector-length unit))])
+        ((fx> (fx+ k (bytevector-length unit)) size) bytes)
+      (bytevector-copy! unit 0 bytes k (bytevector-length unit)))))
+
+;; The bytes the tree keeps, from what the heap holds after collections.
+(define (tree-bytes input)
+  (collect (collect-maximum-generation))
+  (let* ([before (bytes-allocated)]
+         [tree (read-html input)])
+    (collect (collect-maximum-generation))
+    (let ([after (bytes-allocated)])
+      (keep-live tree)
+      (- after before))))
+
 ;; Input eight times as large takes less than three times eight times as
 ;; long: time linear in the size passes with room for noise, while
-;; quadratic time takes about 64 times as long.
+;; quadratic time takes about 64 times as long. The large input also takes
+;; at most ten times as long as a plain document of its size, and its tree
+;; at most 64 bytes for each byte of it.
 (define (check-linear name make-input n)
   (let* ([small (string->utf8 (make-input n))]
          [large (string->utf8 (make-input (* 8 n)))]
          [small-seconds (best-seconds (lambda () (read-html small)))]
          [large-seconds (best-seconds (lambda () (read-html large)))]
-         [ratio (/ large-seconds (max small-seconds 1e-6))])
-    (unless (< ratio 24)
-      (printf "~a: ~a bytes in ~,4f s, ~a bytes in ~,4f s\n" name (bytevector-length small)
-        small-seconds (bytevector-length large) large-seconds))
-    (check (< ratio 24))))
+         [plain (plain-document (bytevector-length large))]
+         [plain-seconds (best-seconds (lambda () (read-html plain)))]
+         [ratio (/ large-seconds (max small-seconds 1e-6))]
+         [slowdown (/ large-seconds (max plain-seconds 1e-6))]
+         [memory (/ (tree-bytes large) (bytevector-length large))])
+    (unless (and (< ratio 24) (< slowdown 10) (< memory 64))
+      (printf "~a: ~a bytes in ~,4f s, ~a bytes in ~,4f s, a plain document in ~,4f s, ~,1f tree bytes a byte\n"
+        name (bytevector-length small) small-seconds (bytevector-length large) large-seconds
+        plain-seconds memory))
+    (check (< ratio 24))
+    (check (< slowdown 10))
+    (check (< memory 64))))
 
 (test "nesting past 512 open elements raises at the element that would open"
   (let ([c (guard (c [#t c]) (read-html (repeat 600 "<div>")))])
@@ -103,10 +130,45 @@
         (lambda (port)
           (do ([k 0 (fx+ k 1)]) ((fx= k n))
             (put-string port (format "<body ~a=1><html ~a=1>" (colliding-name k) (colliding-name k)))))))
-    2000)
-  (check-linear "Noah's Ark with many attributes"
-    (lambda (n) (repeat n (string-append "<p>" (attributes 100 colliding-name) "</p>")))
+    2000))
+
+(define (long-name k)
+  (string-append (make-string 200 #\a) (number->string k)))
+
+;; Sixteen attributes that differ from another tag's only in the last value.
+(define (formatting-tag k name value)
+  (call-with-string-output-port
+    (lambda (port)
+      (put-string port "<b")
+      (do ([j 0 (fx+ j 1)]) ((fx= j 16))
+        (put-string port (format " ~a=\"~a\"" (name j) (if (fx= j 15) k value))))
+      (put-string port ">"))))
+
+;; Below 505 open formatting elements, each new one is compared with them all.
+(define (noahs-ark n name value)
+  (call-with-string-output-port
+    (lambda (port)
+      (do ([k 0 (fx+ k 1)]) ((fx= k 505))
+        (put-string port (formatting-tag k name value)))
+      (do ([k 0 (fx+ k 1)]) ((fx= k n))
+        (put-string port (formatting-tag (+ k 505) name value))
+        (put-string port "</b>")))))
+
+(test "Noah's Ark with long names and values"
+  (check-linear "long attribute names"
+    (lambda (n) (noahs-ark n long-name "same"))
+    300)
+  (check-linear "long attribute values"
+    (lambda (n) (noahs-ark n (lambda (j) (format "a~a" j)) (make-string 200 #\v)))
     300))
+
+(test "end tags with long unknown names below many open elements"
+  (let ([name (make-string 2000 #\x)])
+    (check-linear "long end tag names"
+      (lambda (n)
+        (string-append (repeat 505 (string-append "<" name "a>"))
+          (repeat n (string-append "</" name "b>"))))
+      600)))
 
 (test "the first of duplicate attributes is kept, in source order"
   (let* ([names (append (map (lambda (k) (format "a~a" k)) (iota 40))
