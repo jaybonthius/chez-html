@@ -33,10 +33,15 @@
   (define flag-heading 1024)
   (define flag-cell 2048)
   (define flag-section 4096)
+  (define category-flags 8191)
   ;; Set on an open element when an HTML p is in button scope while it is the
   ;; current node (set-p-scope!), so that the start tags that close a p need
   ;; not search the stack.
   (define flag-p-scope 8192)
+  (define flag-open 16384)
+  (define flag-formatting 32768)
+  (define flag-document 65536)
+  (define flag-contents 131072)
 
   (define list-scope (fxior flag-scope flag-list-scope))
   (define button-scope (fxior flag-scope flag-button-scope))
@@ -80,31 +85,48 @@
 
   ;; The tree builder moves nodes (the adoption agency, foster parenting), so
   ;; it works on mutable nodes with parent pointers and doubly linked
-  ;; children, and freezes them into (html tree) records at the end.
-  ;; kind is element, text, other (a comment, processing instruction or
-  ;; DOCTYPE, its record in data), document, or contents (of a template, in
-  ;; data). A text node's data is a string or a list of strings, newest
-  ;; first. atom is the atom of the element's start tag name.
-  (define-record-type node
-    (sealed #t)
-    (fields kind namespace atom flags name attributes (mutable data)
-      (mutable parent) (mutable previous) (mutable next) (mutable first) (mutable last)
-      (mutable contents) (mutable open?) (mutable formatting?) (mutable sorted-attributes)
-      (mutable p-scope?)))
+  ;; children, and freezes them into (html tree) records at the end. Most of
+  ;; the builder's memory is these nodes, which the collector copies as they
+  ;; age, so text and other leaves get a record without the fields of
+  ;; elements.
+  (define-record-type linked
+    (fields (mutable parent) (mutable previous) (mutable next)))
 
-  (define (new-node kind data)
-    (make-node kind 'html 0 0 #f '() data #f #f #f #f #f #f #f #f #f #f))
+  ;; A text leaf's data is a string or a list of strings, newest first;
+  ;; another leaf's is the comment, processing instruction or DOCTYPE
+  ;; record.
+  (define-record-type leaf
+    (parent linked)
+    (sealed #t)
+    (fields text? (mutable data)))
+
+  (define (new-leaf text? data)
+    (make-leaf #f #f #f text? data))
+
+  ;; An element, the document or a template's contents, told apart by
+  ;; flag-document and flag-contents. atom is the atom of an element's start
+  ;; tag name. contents is a template element's contents, and the contents'
+  ;; template element.
+  (define-record-type node
+    (parent linked)
+    (sealed #t)
+    (fields (mutable flags) namespace atom name attributes (mutable contents)
+      (mutable first) (mutable last)))
+
+  (define (new-node flags namespace tag name attributes)
+    (make-node #f #f #f flags namespace tag name attributes #f #f #f))
 
   (define (new-element namespace tag flags name attributes)
-    (let ([node (make-node 'element namespace tag flags name attributes #f
-                  #f #f #f #f #f #f #f #f #f #f)])
+    (let ([node (new-node flags namespace tag name attributes)])
       (when (and (fx= tag (atom template)) (eq? namespace 'html))
-        (node-contents-set! node (new-node 'contents node)))
+        (let ([contents (new-node flag-contents 'html 0 #f '())])
+          (node-contents-set! contents node)
+          (node-contents-set! node contents)))
       node))
 
   (define (clone-element node)
-    (new-element (node-namespace node) (node-atom node) (node-flags node) (node-name node)
-      (node-attributes node)))
+    (new-element (node-namespace node) (node-atom node) (fxand (node-flags node) category-flags)
+      (node-name node) (node-attributes node)))
 
   (define (is? node tag)
     (and (fx= (node-atom node) tag) (eq? (node-namespace node) 'html)))
@@ -112,38 +134,52 @@
   (define (flag? node mask)
     (not (fx= 0 (fxand (node-flags node) mask))))
 
+  (define (flag-set! node flag on?)
+    (node-flags-set! node
+      (if on? (fxior (node-flags node) flag) (fxand (node-flags node) (fxnot flag)))))
+
+  (define (node-open? node) (flag? node flag-open))
+  (define (node-open?-set! node on?) (flag-set! node flag-open on?))
+  (define (node-formatting? node) (flag? node flag-formatting))
+  (define (node-formatting?-set! node on?) (flag-set! node flag-formatting on?))
+  (define (node-p-scope? node) (flag? node flag-p-scope))
+  (define (node-p-scope?-set! node on?) (flag-set! node flag-p-scope on?))
+
+  (define (text-leaf? x)
+    (and (leaf? x) (leaf-text? x)))
+
   (define (container-of node)
-    (or (node-contents node) node))
+    (if (is? node (atom template)) (node-contents node) node))
 
   (define (insert-before! parent node before)
-    (node-parent-set! node parent)
-    (node-next-set! node before)
+    (linked-parent-set! node parent)
+    (linked-next-set! node before)
     (if before
         (begin
-          (node-previous-set! node (node-previous before))
-          (node-previous-set! before node))
+          (linked-previous-set! node (linked-previous before))
+          (linked-previous-set! before node))
         (begin
-          (node-previous-set! node (node-last parent))
+          (linked-previous-set! node (node-last parent))
           (node-last-set! parent node)))
-    (if (node-previous node)
-        (node-next-set! (node-previous node) node)
+    (if (linked-previous node)
+        (linked-next-set! (linked-previous node) node)
         (node-first-set! parent node)))
 
   (define (append-child! parent node)
     (insert-before! parent node #f))
 
   (define (detach! node)
-    (let ([parent (node-parent node)])
+    (let ([parent (linked-parent node)])
       (when parent
-        (if (node-previous node)
-            (node-next-set! (node-previous node) (node-next node))
-            (node-first-set! parent (node-next node)))
-        (if (node-next node)
-            (node-previous-set! (node-next node) (node-previous node))
-            (node-last-set! parent (node-previous node)))
-        (node-parent-set! node #f)
-        (node-previous-set! node #f)
-        (node-next-set! node #f))))
+        (if (linked-previous node)
+            (linked-next-set! (linked-previous node) (linked-next node))
+            (node-first-set! parent (linked-next node)))
+        (if (linked-next node)
+            (linked-previous-set! (linked-next node) (linked-previous node))
+            (node-last-set! parent (linked-previous node)))
+        (linked-parent-set! node #f)
+        (linked-previous-set! node #f)
+        (linked-next-set! node #f))))
 
   ;; True when a, an open element, is b or an ancestor of b. An open
   ;; element's open ancestors are older than it in the stack, so the walk
@@ -152,9 +188,9 @@
     (let loop ([node b])
       (cond
         [(eq? node a) #t]
-        [(eq? (node-kind node) 'contents) (loop (node-data node))]
+        [(flag? node flag-contents) (loop (node-contents node))]
         [(node-open? node) #f]
-        [else (let ([parent (node-parent node)]) (and parent (loop parent)))])))
+        [else (let ([parent (linked-parent node)]) (and parent (loop parent)))])))
 
   ;; parser state
 
@@ -189,7 +225,7 @@
   ;; frozen.
   (define-record-type parser
     (sealed #t)
-    (fields who tokenizer scripting? document
+    (fields who (mutable tokenizer) scripting? document
       (mutable mode) (mutable original-mode)
       (mutable stack) (mutable top)
       (mutable formatting) (mutable formatting-count)
@@ -199,10 +235,10 @@
       (mutable text) (mutable tag) (mutable tag-name)
       (mutable pending) (mutable pending-space?) (mutable pending-start)
       (mutable place-parent) (mutable place-before)
-      (mutable merged)))
+      (mutable merged) (mutable sorted)))
 
   (define (new-parser who tz scripting?)
-    (make-parser who tz scripting? (new-node 'document #f)
+    (make-parser who tz scripting? (new-node flag-document 'html 0 #f '())
       mode-initial mode-initial
       (make-vector 64 #f) -1
       (make-vector 16 #f) 0
@@ -212,7 +248,7 @@
       "" 0 #f
       '() #t 0
       #f #f
-      '()))
+      '() #f))
 
   (define (token-attributes p)
     (html-token-attributes (parser-tokenizer p)))
@@ -493,14 +529,18 @@
                 [else (loop (fx- k 1))]))))))
 
   ;; The attributes of node sorted by name, kept for later comparisons.
-  (define (sorted-attributes node)
-    (or (node-sorted-attributes node)
-        (let ([sorted (list->vector
-                        (list-sort (lambda (a b) (string<? (html-attribute-name a)
-                                                           (html-attribute-name b)))
-                          (node-attributes node)))])
-          (node-sorted-attributes-set! node sorted)
-          sorted)))
+  (define (sorted-attributes p node)
+    (let ([table (or (parser-sorted p)
+                     (let ([table (make-eq-hashtable)])
+                       (parser-sorted-set! p table)
+                       table))])
+      (or (hashtable-ref table node #f)
+          (let ([sorted (list->vector
+                          (list-sort (lambda (a b) (string<? (html-attribute-name a)
+                                                             (html-attribute-name b)))
+                            (node-attributes node)))])
+            (hashtable-set! table node sorted)
+            sorted))))
 
   (define (same-attribute? a b)
     (and (string=? (html-attribute-name a) (html-attribute-name b))
@@ -511,14 +551,14 @@
   ;; found in b suffice; past pairwise-attribute-limit, sorted copies are
   ;; compared instead, so that a formatting start tag costs at most the
   ;; entries of the list times its attributes.
-  (define (same-attributes? a b)
+  (define (same-attributes? p a b)
     (let ([as (node-attributes a)]
           [bs (node-attributes b)])
       (and (fx= (length as) (length bs))
            (if (fx<= (length as) pairwise-attribute-limit)
                (for-all (lambda (x) (exists (lambda (y) (same-attribute? x y)) bs)) as)
-               (let ([va (sorted-attributes a)]
-                     [vb (sorted-attributes b)])
+               (let ([va (sorted-attributes p a)]
+                     [vb (sorted-attributes p b)])
                  (let loop ([k 0])
                    (or (fx= k (vector-length va))
                        (and (same-attribute? (vector-ref va k) (vector-ref vb k))
@@ -533,7 +573,7 @@
           (if entry
               (if (and (fx= (node-atom entry) (node-atom node))
                        (eq? (node-namespace entry) 'html)
-                       (same-attributes? entry node))
+                       (same-attributes? p entry node))
                   (loop (fx- k 1) (fx+ count 1) k)
                   (loop (fx- k 1) count earliest))
               (when (fx>= count 3)
@@ -594,7 +634,7 @@
                  (parser-place-parent-set! p (node-contents node))
                  (parser-place-before-set! p #f)]
                 [(is? node (atom table))
-                 (let ([parent (node-parent node)])
+                 (let ([parent (linked-parent node)])
                    (if parent
                        (begin
                          (parser-place-parent-set! p parent)
@@ -652,11 +692,11 @@
     (appropriate-place! p (current p))
     (let ([parent (parser-place-parent p)]
           [before (parser-place-before p)])
-      (unless (eq? (node-kind parent) 'document)
-        (let ([previous (if before (node-previous before) (node-last parent))])
-          (if (and previous (eq? (node-kind previous) 'text))
-              (node-text-append! previous str)
-              (insert-before! parent (new-node 'text str) before))))))
+      (unless (flag? parent flag-document)
+        (let ([previous (if before (linked-previous before) (node-last parent))])
+          (if (text-leaf? previous)
+              (leaf-text-append! previous str)
+              (insert-before! parent (new-leaf #t str) before))))))
 
   (define (token-other p kind)
     (let ([tz (parser-tokenizer p)])
@@ -667,7 +707,7 @@
   ;; Inserts the current comment or processing instruction into parent, or
   ;; at the appropriate place when parent is #f.
   (define (insert-other! p kind parent)
-    (let ([node (new-node 'other (token-other p kind))])
+    (let ([node (new-leaf #f (token-other p kind))])
       (if parent
           (append-child! parent node)
           (begin
@@ -887,7 +927,7 @@
       [(eq? kind 'doctype)
        (let ([tz (parser-tokenizer p)])
          (append-child! (parser-document p)
-           (new-node 'other
+           (new-leaf #f
              (make-html-doctype (or (html-token-name tz) "") (html-token-public-id tz)
                (html-token-system-id tz)))))
        (parser-quirks?-set! p (quirks-doctype? p))
@@ -1469,7 +1509,7 @@
     (let ([parent (parser-place-parent p)]
           [before (parser-place-before p)])
       (unless (or (inclusive-ancestor? last-node parent)
-                  (and before (not (eq? (node-parent before) parent))))
+                  (and before (not (eq? (linked-parent before) parent))))
         (insert-before! parent last-node before)))
     (let ([new (clone-element fe)])
       (let move ()
@@ -2046,30 +2086,50 @@
   (define (text-string data)
     (if (string? data) data (apply string-append (reverse data))))
 
-  (define (node-text-append! node str)
-    (let ([data (node-data node)])
-      (node-data-set! node (if (string? data) (list str data) (cons str data)))))
+  (define (leaf-text-append! leaf str)
+    (let ([data (leaf-data leaf)])
+      (leaf-data-set! leaf (if (string? data) (list str data) (cons str data)))))
 
-  ;; The (html tree) children of parent, adjacent text merged.
+  ;; The (html tree) children of parent, adjacent text merged. Each child is
+  ;; unlinked once frozen, so that the collections the frozen tree's
+  ;; allocation causes do not copy the nodes it replaces.
   (define (freeze-children p parent)
-    (let loop ([node (node-last parent)] [result '()] [texts '()])
-      (define (flush)
-        (if (null? texts)
-            result
-            (cons (make-html-text (if (null? (cdr texts)) (car texts) (apply string-append texts)))
-                  result)))
-      (if (not node)
-          (flush)
-          (case (node-kind node)
-            [(text) (loop (node-previous node) result (cons (text-string (node-data node)) texts))]
-            [(element) (loop (node-previous node) (cons (freeze-element p node) (flush)) '())]
-            [else (loop (node-previous node) (cons (node-data node) (flush)) '())]))))
+    (let ([last (node-last parent)])
+      (node-first-set! parent #f)
+      (node-last-set! parent #f)
+      (let loop ([node last] [result '()] [texts '()])
+        (define (flush)
+          (if (null? texts)
+              result
+              (cons (make-html-text (if (null? (cdr texts)) (car texts) (apply string-append texts)))
+                    result)))
+        (if (not node)
+            (flush)
+            (let ([previous (linked-previous node)])
+              (when previous (linked-next-set! previous #f))
+              (cond
+                [(node? node) (loop previous (cons (freeze-element p node) (flush)) '())]
+                [(leaf-text? node) (loop previous result (cons (text-string (leaf-data node)) texts))]
+                [else (loop previous (cons (leaf-data node) (flush)) '())]))))))
 
   (define (freeze-element p node)
     (make-html-element (node-namespace node) (node-name node) (merged-attributes p node)
-      (if (node-contents node)
+      (if (is? node (atom template))
           (list (make-html-template-contents (freeze-children p (node-contents node))))
           (freeze-children p node))))
+
+  ;; Drops what the parse needed and the frozen tree does not, so that the
+  ;; collector need not copy it while the tree is frozen.
+  (define (release-parse-state! p)
+    (parser-tokenizer-set! p #f)
+    (parser-stack-set! p '#())
+    (parser-formatting-set! p '#())
+    (parser-head-set! p #f)
+    (parser-form-set! p #f)
+    (parser-context-set! p #f)
+    (parser-place-parent-set! p #f)
+    (parser-place-before-set! p #f)
+    (parser-sorted-set! p #f))
 
   ;; entry points
 
@@ -2129,6 +2189,7 @@
              (let ([p (new-parser 'read-html (make-html-tokenizer bytes start)
                         (enum-set-member? 'scripting options))])
                (run! p)
+               (release-parse-state! p)
                (make-html-document (freeze-children p (parser-document p)))))))]))
 
   ;; HTML §13.4, the tokenizer state for the content of a context element.
@@ -2178,6 +2239,7 @@
                (reset-insertion-mode! p)
                (html-tokenizer-cdata-allowed-set! tz (not (eq? namespace 'html)))
                (run! p)
+               (release-parse-state! p)
                (freeze-children p root)))))]))
 
   (define (insert-implied-root p)

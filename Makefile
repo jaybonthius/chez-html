@@ -38,7 +38,7 @@ conformance: build
 
 # Level 3 removes Chez's safety checks, so its figures show what they cost.
 bench:
-	$(CAP) $(SCHEME) -q --script bench/bench.ss $(CORPUS)
+	$(CAP) $(SCHEME) -q --script bench/bench.ss $(SCHEME) $(CORPUS)
 
 entities:
 	$(CAP) $(SCHEME) -q --libdirs '$(JSON_DIR)/src::$(OBJ)/json' --compile-imported-libraries \
