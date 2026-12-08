@@ -1,0 +1,49 @@
+name: ci
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: chez-html
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-test
+          path: chez-test
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-json
+          path: chez-json
+      - uses: actions/checkout@v7
+        with:
+          repository: html5lib/html5lib-tests
+          ref: c777c408b61078ea2eb4acefc2535f54dbc8b28a
+          path: html5lib-tests
+      - uses: actions/checkout@v7
+        with:
+          repository: web-platform-tests/wpt
+          ref: 260bb4c1d97dd0d582164952bea9b31dbe56a60a
+          path: wpt
+          filter: blob:none
+          sparse-checkout: html/syntax/parsing/resources
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make deps build
+        working-directory: chez-html
+      - run: make -k test
+        working-directory: chez-html
+        timeout-minutes: 5
+      - run: make conformance
+        working-directory: chez-html
+        timeout-minutes: 10
