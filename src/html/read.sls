@@ -4,7 +4,7 @@
     read-html read-html-fragment
     html-read-option html-read-options
     &html-nesting-limit html-nesting-limit-condition? html-nesting-limit-offset)
-  (import (chezscheme) (html rules) (html tree) (html tokenizer) (html names))
+  (import (chezscheme) (html rules) (html tree) (html nodes) (html tokenizer) (html names))
 
   (define-enumeration html-read-option (scripting) html-read-options)
 
@@ -37,8 +37,7 @@
   (define flag-p-scope 8192)
   (define flag-open 16384)
   (define flag-formatting 32768)
-  (define flag-document 65536)
-  (define flag-contents 131072)
+  (define flag-finished 65536)
 
   (define list-scope (fxior flag-scope flag-list-scope))
   (define button-scope (fxior flag-scope flag-button-scope))
@@ -78,53 +77,20 @@
       (if (mathml-text-integration-point? namespace name) flag-text-point 0)
       (if (html-integration-point? namespace name encoding) flag-html-point 0)))
 
-  ;; The tree builder moves nodes (the adoption agency, foster parenting), so
-  ;; it works on mutable nodes with parent pointers and doubly linked
-  ;; children, and freezes them into (html tree) records at the end. Most of
-  ;; the builder's memory is these nodes, which the collector copies as they
-  ;; age, so text and other leaves get a record without the fields of
-  ;; elements.
-  (define-record-type linked
-    (fields (mutable parent) (mutable previous) (mutable next)))
-
-  ;; A text leaf's data is a string or a list of strings, newest first;
-  ;; another leaf's is the comment, processing instruction or DOCTYPE
-  ;; record.
-  (define-record-type leaf
-    (parent linked)
-    (sealed #t)
-    (fields text? (mutable data)))
-
-  (define (new-leaf text? data)
-    (make-leaf #f #f #f text? data))
-
-  ;; An element, the document or a template's contents, told apart by
-  ;; flag-document and flag-contents. atom is the atom of an element's start
-  ;; tag name. contents is a template element's contents, and the contents'
-  ;; template element.
-  (define-record-type node
-    (parent linked)
-    (sealed #t)
-    (fields (mutable flags) namespace atom name attributes (mutable contents)
-      (mutable first) (mutable last)))
-
-  (define (new-node flags namespace tag name attributes)
-    (make-node #f #f #f flags namespace tag name attributes #f #f #f))
-
   (define (new-element namespace tag flags name attributes)
-    (let ([node (new-node flags namespace tag name attributes)])
+    (let ([node (make-element #f #f #f #f #f namespace name attributes '()
+                  (fxior flags (fxsll tag atom-shift)) #f)])
       (when (and (fx= tag (atom template)) (eq? namespace 'html))
-        (let ([contents (new-node flag-contents 'html 0 #f '())])
-          (node-contents-set! contents node)
-          (node-contents-set! node contents)))
+        (node-contents-set! node (make-template-contents #f #f #f #f #f '() node)))
       node))
 
   (define (clone-element node)
-    (new-element (node-namespace node) (node-atom node) (fxand (node-flags node) category-flags)
-      (node-name node) (list-copy (node-attributes node))))
+    (new-element (html-element-namespace node) (node-atom node)
+      (fxand (node-flags node) category-flags)
+      (html-element-name node) (list-copy (html-element-attributes node))))
 
   (define (is? node tag)
-    (and (fx= (node-atom node) tag) (eq? (node-namespace node) 'html)))
+    (and (fx= (node-atom node) tag) (eq? (html-element-namespace node) 'html)))
 
   (define (flag? node mask)
     (not (fx= 0 (fxand (node-flags node) mask))))
@@ -139,9 +105,6 @@
   (define (node-formatting?-set! node on?) (flag-set! node flag-formatting on?))
   (define (node-p-scope? node) (flag? node flag-p-scope))
   (define (node-p-scope?-set! node on?) (flag-set! node flag-p-scope on?))
-
-  (define (text-leaf? x)
-    (and (leaf? x) (leaf-text? x)))
 
   (define (container-of node)
     (if (is? node (atom template)) (node-contents node) node))
@@ -182,7 +145,7 @@
     (let loop ([node b])
       (cond
         [(eq? node a) #t]
-        [(flag? node flag-contents) (loop (node-contents node))]
+        [(html-template-contents? node) (loop (contents-template node))]
         [(node-open? node) #f]
         [else (let ([parent (linked-parent node)]) (and parent (loop parent)))])))
 
@@ -223,7 +186,7 @@
       (mutable merged) key (mutable signatures)))
 
   (define (new-parser who tz scripting?)
-    (make-parser who tz scripting? (new-node flag-document 'html 0 #f '())
+    (make-parser who tz scripting? (make-document-node #f #f #f #f #f)
       mode-initial mode-initial
       (make-vector 64 #f) -1
       (make-vector 16 #f) 0
@@ -333,12 +296,21 @@
     (when (is? node (atom template))
       (parser-templates-set! p (fx- (parser-templates p) 1))))
 
+  ;; An element popped from the top of the stack has no open descendants,
+  ;; so no later token changes what it holds, and it is finished then. The
+  ;; head can be pushed again in the "after head" insertion mode, and html
+  ;; and body take attributes from later start tags, so those three are
+  ;; finished with the document.
   (define (pop! p)
     (let* ([top (parser-top p)]
            [node (vector-ref (parser-stack p) top)])
       (vector-set! (parser-stack p) top #f)
       (parser-top-set! p (fx- top 1))
       (closed! p node)
+      (unless (and (eq? (html-element-namespace node) 'html)
+                   (let ([tag (node-atom node)])
+                     (or (fx= tag (atom html)) (fx= tag (atom body)) (fx= tag (atom head)))))
+        (finish-element! p node))
       node))
 
   (define (pop-to! p k)
@@ -424,7 +396,7 @@
     (let loop ()
       (let ([node (current p)])
         (unless (or (is? node (atom html)) (is? node (atom template))
-                    (and (eq? (node-namespace node) 'html) (memv (node-atom node) atoms)))
+                    (and (eq? (html-element-namespace node) 'html) (memv (node-atom node) atoms)))
           (pop! p)
           (loop)))))
 
@@ -504,7 +476,7 @@
   (define (sorted-attributes node)
     (list->vector
       (list-sort (lambda (a b) (string<? (html-attribute-name a) (html-attribute-name b)))
-        (node-attributes node))))
+        (html-element-attributes node))))
 
   (define (same-attribute? a b)
     (and (string=? (html-attribute-name a) (html-attribute-name b))
@@ -513,8 +485,8 @@
   ;; Names are distinct within each element, so equal counts and each
   ;; attribute of a found in b suffice.
   (define (same-attributes? a b)
-    (let ([as (node-attributes a)]
-          [bs (node-attributes b)])
+    (let ([as (html-element-attributes a)]
+          [bs (html-element-attributes b)])
       (and (fx= (length as) (length bs))
            (if (fx<= (length as) pairwise-attribute-limit)
                (for-all (lambda (x) (exists (lambda (y) (same-attribute? x y)) bs)) as)
@@ -544,13 +516,13 @@
   (define (push-formatting! p node)
     (let ([entries (parser-formatting p)]
           [signatures (parser-signatures p)]
-          [signature (attributes-signature p (node-attributes node))])
+          [signature (attributes-signature p (html-element-attributes node))])
       (let loop ([k (fx- (parser-formatting-count p) 1)] [count 0] [earliest -1])
         (let ([entry (and (fx>= k 0) (vector-ref entries k))])
           (if entry
               (if (and (fx= (fxvector-ref signatures k) signature)
                        (fx= (node-atom entry) (node-atom node))
-                       (eq? (node-namespace entry) 'html)
+                       (eq? (html-element-namespace entry) 'html)
                        (same-attributes? entry node))
                   (loop (fx- k 1) (fx+ count 1) k)
                   (loop (fx- k 1) count earliest))
@@ -666,20 +638,20 @@
     (appropriate-place! p (current p))
     (let ([parent (parser-place-parent p)]
           [before (parser-place-before p)])
-      (unless (flag? parent flag-document)
+      (unless (document-node? parent)
         (let ([previous (if before (linked-previous before) (node-last parent))])
-          (if (text-leaf? previous)
-              (leaf-text-append! previous str)
-              (insert-before! parent (new-leaf #t str) before))))))
+          (if (html-text? previous)
+              (text-append! previous str)
+              (insert-before! parent (make-text #f #f #f str) before))))))
 
   (define (token-other p kind)
     (let ([tz (parser-tokenizer p)])
       (if (eq? kind 'comment)
-          (make-html-comment (html-token-data tz))
-          (make-html-processing-instruction (html-token-name tz) (html-token-data tz)))))
+          (make-comment #f #f #f (html-token-data tz))
+          (make-processing-instruction #f #f #f (html-token-name tz) (html-token-data tz)))))
 
   (define (insert-other! p kind parent)
-    (let ([node (new-leaf #f (token-other p kind))])
+    (let ([node (token-other p kind)])
       (if parent
           (append-child! parent node)
           (begin
@@ -700,9 +672,9 @@
   (define (merged-attributes p node)
     (let ([entry (assq node (parser-merged p))])
       (if entry
-          (unique-by-name (apply append (node-attributes node) (reverse (cdr entry)))
+          (unique-by-name (apply append (html-element-attributes node) (reverse (cdr entry)))
             html-attribute-name)
-          (node-attributes node))))
+          (html-element-attributes node))))
 
   (define (characters? kind)
     (or (eq? kind 'characters) (eq? kind 'null-character)))
@@ -729,14 +701,14 @@
     (or (fx< (parser-top p) 0)
         (eq? kind 'end-of-file)
         (let ([node (adjusted-current p)])
-          (or (eq? (node-namespace node) 'html)
+          (or (eq? (html-element-namespace node) 'html)
               (cond
                 [(eq? kind 'start-tag)
                  (let ([tag (parser-tag p)])
                    (or (and (flag? node flag-text-point)
                             (not (fx= tag (atom mglyph)))
                             (not (fx= tag (atom malignmark))))
-                       (and (eq? (node-namespace node) 'mathml)
+                       (and (eq? (html-element-namespace node) 'mathml)
                             (fx= (node-atom node) (atom annotation-xml))
                             (fx= tag (atom svg)))
                        (flag? node flag-html-point)))]
@@ -783,7 +755,7 @@
                 (parser-mode-set! p mode-in-body)
                 (loop (fx- k 1))))
           (define (switch! mode) (parser-mode-set! p mode))
-          (if (eq? (node-namespace node) 'html)
+          (if (eq? (html-element-namespace node) 'html)
               (atom-case (node-atom node)
                 [(td th) (if last? (next) (switch! mode-in-cell))]
                 [(tr) (switch! mode-in-row)]
@@ -890,9 +862,8 @@
       [(eq? kind 'doctype)
        (let ([tz (parser-tokenizer p)])
          (append-child! (parser-document p)
-           (new-leaf #f
-             (make-html-doctype (or (html-token-name tz) "") (html-token-public-id tz)
-               (html-token-system-id tz)))))
+           (make-doctype #f #f #f (or (html-token-name tz) "") (html-token-public-id tz)
+             (html-token-system-id tz))))
        (parser-quirks?-set! p (quirks-doctype? p))
        (parser-mode-set! p mode-before-html)]
       [else (initial-anything p kind)]))
@@ -1374,7 +1345,7 @@
         (when (fx>= k 0)
           (let ([node (vector-ref stack k)])
             (cond
-              [(and (eq? (node-namespace node) 'html) (fx= (node-atom node) tag))
+              [(and (eq? (html-element-namespace node) 'html) (fx= (node-atom node) tag))
                (generate-implied-end-tags! p tag)
                (pop-to! p k)]
               [(flag? node flag-special) (void)]
@@ -1918,7 +1889,7 @@
       [(eq? kind 'start-tag)
        (if (breakout-start-tag? p)
            (foreign-breakout! p kind)
-           (let ([node (insert-foreign-element! p (node-namespace (adjusted-current p)))])
+           (let ([node (insert-foreign-element! p (html-element-namespace (adjusted-current p)))])
              (when (html-token-self-closing? (parser-tokenizer p))
                (pop! p))
              node))]
@@ -1928,7 +1899,7 @@
            [(or (fx= tag (atom br)) (fx= tag (atom p))) (foreign-breakout! p kind)]
            [(and (fx= tag (atom script))
                  (let ([node (current p)])
-                   (and (eq? (node-namespace node) 'svg) (fx= (node-atom node) (atom script)))))
+                   (and (eq? (html-element-namespace node) 'svg) (fx= (node-atom node) (atom script)))))
             (pop! p)]
            [else (foreign-end-tag! p kind tag)]))]
       [else (process-in-mode p kind)]))
@@ -1936,7 +1907,7 @@
   (define (foreign-breakout! p kind)
     (let loop ()
       (let ([node (current p)])
-        (unless (or (eq? (node-namespace node) 'html)
+        (unless (or (eq? (html-element-namespace node) 'html)
                     (flag? node (fxior flag-text-point flag-html-point)))
           (pop! p)
           (loop))))
@@ -1950,7 +1921,7 @@
             (if (fx= (node-atom node) tag)
                 (pop-to! p k)
                 (let ([k (fx- k 1)])
-                  (if (eq? (node-namespace (vector-ref stack k)) 'html)
+                  (if (eq? (html-element-namespace (vector-ref stack k)) 'html)
                       (process-in-mode p kind)
                       (loop k)))))))))
 
@@ -1987,42 +1958,57 @@
           (unless (eq? kind 'end-of-file)
             (html-tokenizer-cdata-allowed-set! tz
               (and (fx>= (parser-top p) 0)
-                   (not (eq? (node-namespace (adjusted-current p)) 'html))))
+                   (not (eq? (html-element-namespace (adjusted-current p)) 'html))))
             (loop))))))
 
   (define (text-string data)
     (if (string? data) data (apply string-append (reverse data))))
 
-  (define (leaf-text-append! leaf str)
-    (let ([data (leaf-data leaf)])
-      (leaf-data-set! leaf (if (string? data) (list str data) (cons str data)))))
+  (define (text-append! text str)
+    (let ([data (html-text-data text)])
+      (html-text-data-set! text (if (string? data) (list str data) (cons str data)))))
 
-  ;; Each child is unlinked once frozen, so that the collections the frozen
-  ;; tree's allocation causes do not copy the nodes it replaces.
-  (define (freeze-children p parent)
-    (let ([last (node-last parent)])
-      (node-first-set! parent #f)
-      (node-last-set! parent #f)
-      (let loop ([node last] [result '()] [texts '()])
+  (define (unlink! node)
+    (linked-parent-set! node #f)
+    (linked-previous-set! node #f)
+    (linked-next-set! node #f))
+
+  ;; The children of container as a list, adjacent text merged into the
+  ;; first text node of each run; elements among them are finished first.
+  (define (finish-children! p container)
+    (let ([last (node-last container)])
+      (node-first-set! container #f)
+      (node-last-set! container #f)
+      (let loop ([node last] [result '()] [texts '()] [first-text #f])
         (define (flush)
-          (if (null? texts)
-              result
-              (cons (make-html-text (if (null? (cdr texts)) (car texts) (apply string-append texts)))
-                    result)))
+          (if first-text
+              (begin
+                (html-text-data-set! first-text
+                  (if (null? (cdr texts)) (car texts) (apply string-append texts)))
+                (cons first-text result))
+              result))
         (if (not node)
             (flush)
             (let ([previous (linked-previous node)])
-              (when previous (linked-next-set! previous #f))
+              (unlink! node)
               (cond
-                [(node? node) (loop previous (cons (freeze-element p node) (flush)) '())]
-                [(leaf-text? node) (loop previous result (cons (text-string (leaf-data node)) texts))]
-                [else (loop previous (cons (leaf-data node) (flush)) '())]))))))
+                [(html-text? node)
+                 (loop previous result (cons (text-string (html-text-data node)) texts) node)]
+                [(html-element? node)
+                 (unless (flag? node flag-finished) (finish-element! p node))
+                 (loop previous (cons node (flush)) '() #f)]
+                [else (loop previous (cons node (flush)) '() #f)]))))))
 
-  (define (freeze-element p node)
-    (make-html-element (node-namespace node) (node-name node) (merged-attributes p node)
+  (define (finish-element! p node)
+    (flag-set! node flag-finished #t)
+    (when (assq node (parser-merged p))
+      (html-element-attributes-set! node (merged-attributes p node)))
+    (html-element-children-set! node
       (if (is? node (atom template))
-          (list (make-html-template-contents (freeze-children p (node-contents node))))
-          (freeze-children p node))))
+          (let ([contents (node-contents node)])
+            (html-template-contents-children-set! contents (finish-children! p contents))
+            (list contents))
+          (finish-children! p node))))
 
   ;; Drops what the parse needed and the frozen tree does not, so that the
   ;; collector need not copy it while the tree is frozen.
@@ -2092,7 +2078,7 @@
                         (enum-set-member? 'scripting options))])
                (run! p)
                (release-parse-state! p)
-               (make-html-document (freeze-children p (parser-document p)))))))]))
+               (make-html-document (finish-children! p (parser-document p)))))))]))
 
   ;; HTML §13.4, the tokenizer state for the content of a context element.
   (define (context-state name scripting?)
@@ -2141,7 +2127,7 @@
                (html-tokenizer-cdata-allowed-set! tz (not (eq? namespace 'html)))
                (run! p)
                (release-parse-state! p)
-               (freeze-children p root)))))]))
+               (finish-children! p root)))))]))
 
   (define (insert-implied-root p)
     (let ([root (new-element 'html (atom html) (html-element-flags (atom html))

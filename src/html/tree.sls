@@ -17,7 +17,15 @@
     html-processing-instruction-target html-processing-instruction-data
     ;; Any node an element holds
     html-node?)
-  (import (chezscheme))
+  (import (chezscheme)
+    (only (html nodes) make-document html-document? html-document-children
+      make-doctype html-doctype? html-doctype-name html-doctype-public-id html-doctype-system-id
+      make-element html-element? html-element-namespace html-element-name
+      html-element-attributes html-element-children
+      make-template-contents html-template-contents? html-template-contents-children
+      make-text html-text? html-text-data make-comment html-comment? html-comment-data
+      make-processing-instruction html-processing-instruction?
+      html-processing-instruction-target html-processing-instruction-data))
 
   (define (check who ok? value what)
     (unless (ok? value) (assertion-violationf who "~s is not ~a" value what)))
@@ -32,40 +40,25 @@
 
   (define (attribute-namespace? x) (memq x '(#f xlink xml xmlns)))
 
-  (define-record-type html-document
-    (sealed #t)
-    (fields children)
-    (protocol
-      (lambda (new)
-        (lambda (children)
-          (check-list 'make-html-document
-            (lambda (x) (or (html-node? x) (html-doctype? x))) children
-            "nodes and doctypes")
-          (new children)))))
+  (define (make-html-document children)
+    (check-list 'make-html-document
+      (lambda (x) (or (html-node? x) (html-doctype? x))) children
+      "nodes and doctypes")
+    (make-document children))
 
   ;; A missing identifier is #f, which the standard tells apart from "".
-  (define-record-type html-doctype
-    (sealed #t)
-    (fields name public-id system-id)
-    (protocol
-      (lambda (new)
-        (lambda (name public-id system-id)
-          (check 'make-html-doctype string? name "a string")
-          (check 'make-html-doctype optional-string? public-id "a string or #f")
-          (check 'make-html-doctype optional-string? system-id "a string or #f")
-          (new name public-id system-id)))))
+  (define (make-html-doctype name public-id system-id)
+    (check 'make-html-doctype string? name "a string")
+    (check 'make-html-doctype optional-string? public-id "a string or #f")
+    (check 'make-html-doctype optional-string? system-id "a string or #f")
+    (make-doctype #f #f #f name public-id system-id))
 
-  (define-record-type html-element
-    (sealed #t)
-    (fields namespace name attributes children)
-    (protocol
-      (lambda (new)
-        (lambda (namespace name attributes children)
-          (check 'make-html-element element-namespace? namespace "html, svg or mathml")
-          (check 'make-html-element string? name "a string")
-          (check-list 'make-html-element html-attribute? attributes "attributes")
-          (check-list 'make-html-element html-node? children "nodes")
-          (new namespace name attributes children)))))
+  (define (make-html-element namespace name attributes children)
+    (check 'make-html-element element-namespace? namespace "html, svg or mathml")
+    (check 'make-html-element string? name "a string")
+    (check-list 'make-html-element html-attribute? attributes "attributes")
+    (check-list 'make-html-element html-node? children "nodes")
+    (make-element #f #f #f #f #f namespace name attributes children 0 #f))
 
   (define-record-type html-attribute
     (sealed #t)
@@ -81,42 +74,22 @@
   ;; An HTML template element holds its contents in one of these, its only
   ;; child, so that code walking the children of elements passes over the
   ;; contents, which browsers do not render.
-  (define-record-type html-template-contents
-    (sealed #t)
-    (fields children)
-    (protocol
-      (lambda (new)
-        (lambda (children)
-          (check-list 'make-html-template-contents html-node? children "nodes")
-          (new children)))))
+  (define (make-html-template-contents children)
+    (check-list 'make-html-template-contents html-node? children "nodes")
+    (make-template-contents #f #f #f #f #f children #f))
 
-  (define-record-type html-text
-    (sealed #t)
-    (fields data)
-    (protocol
-      (lambda (new)
-        (lambda (data)
-          (check 'make-html-text string? data "a string")
-          (new data)))))
+  (define (make-html-text data)
+    (check 'make-html-text string? data "a string")
+    (make-text #f #f #f data))
 
-  (define-record-type html-comment
-    (sealed #t)
-    (fields data)
-    (protocol
-      (lambda (new)
-        (lambda (data)
-          (check 'make-html-comment string? data "a string")
-          (new data)))))
+  (define (make-html-comment data)
+    (check 'make-html-comment string? data "a string")
+    (make-comment #f #f #f data))
 
-  (define-record-type html-processing-instruction
-    (sealed #t)
-    (fields target data)
-    (protocol
-      (lambda (new)
-        (lambda (target data)
-          (check 'make-html-processing-instruction string? target "a string")
-          (check 'make-html-processing-instruction string? data "a string")
-          (new target data)))))
+  (define (make-html-processing-instruction target data)
+    (check 'make-html-processing-instruction string? target "a string")
+    (check 'make-html-processing-instruction string? data "a string")
+    (make-processing-instruction #f #f #f target data))
 
   (define (html-node? x)
     (or (html-element? x) (html-text? x) (html-comment? x) (html-processing-instruction? x)
