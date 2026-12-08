@@ -33,7 +33,7 @@
     (fields buf end offset
       (mutable position)
       (mutable state) (mutable last-start-tag) (mutable cdata-allowed?)
-      (mutable scratch) (mutable fill) names
+      (mutable scratch) (mutable fill) names (mutable marks) (mutable serial)
       (mutable kind html-token-kind token-kind-set!)
       (mutable start token-start token-start-set!)
       (mutable name html-token-name token-name-set!)
@@ -59,7 +59,7 @@
               [buf (make-bytevector (fx+ end 1) 0)])
          (bytevector-copy! bytes start buf 0 end)
          (make-tokenizer buf end start 0 state-data #f #f (make-bytevector 256) 0
-           (make-name-interner) #f 0 #f 0 '() #f #f #f #f #f))]))
+           (make-name-interner) (make-fxvector 1024 0) 0 #f 0 #f 0 '() #f #f #f #f #f))]))
 
   ;; The index in the tokenizer's bytevector of the current token's first
   ;; byte.
@@ -666,18 +666,13 @@
              (emit-characters! tz (span-string tz buf i j #f))
              j])))))
 
-  ;; attributes, newest first, hold duplicate names only when there are more
-  ;; than pairwise-attribute-limit (scan-attributes).
-  (define (emit-tag! tz tag attributes count self-closing? start?)
+  (define (emit-tag! tz tag attributes self-closing? start?)
     (define name (interned-name (tokenizer-names tz) tag))
     (if start?
         (begin
           (tokenizer-last-start-tag-set! tz name)
           (token-kind-set! tz 'start-tag)
-          (token-attributes-set! tz
-            (if (fx> count pairwise-attribute-limit)
-                (unique-by-name (reverse attributes) html-attribute-name)
-                (reverse attributes))))
+          (token-attributes-set! tz (reverse attributes)))
         (begin
           (token-kind-set! tz 'end-tag)
           (token-attributes-set! tz '())))
@@ -747,40 +742,46 @@
            (scratch-append-code-point! tz #xfffd)
            (loop (fx+ j 1) (fx+ j 1) #t well-formed?)]))))
 
-  (define (attribute-named? name attributes)
-    (and (pair? attributes)
-         (or (string=? (html-attribute-name (car attributes)) name)
-             (attribute-named? name (cdr attributes)))))
+  ;; marks holds, for each atom, the serial number of the last tag that had
+  ;; an attribute of that name, so a duplicate costs one comparison.
+  (define (first-of-name? tz name)
+    (let ([marks (tokenizer-marks tz)]
+          [serial (tokenizer-serial tz)])
+      (if (fx< name (fxvector-length marks))
+          (and (not (fx= (fxvector-ref marks name) serial))
+               (begin (fxvector-set! marks name serial) #t))
+          (let ([new (make-fxvector (fxmax (fx+ name 1) (fx* 2 (fxvector-length marks))) 0)])
+            (do ([k 0 (fx+ k 1)]) ((fx= k (fxvector-length marks)))
+              (fxvector-set! new k (fxvector-ref marks k)))
+            (tokenizer-marks-set! tz new)
+            (first-of-name? tz name)))))
 
-  ;; Names are compared as they are read up to pairwise-attribute-limit
-  ;; attributes, which bounds that cost; the rest are compared when the tag
-  ;; is emitted.
   (define (scan-attributes tz i tag start?)
+    (tokenizer-serial-set! tz (fx+ (tokenizer-serial tz) 1))
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])
-      (let loop ([i i] [attributes '()] [count 0])
+      (let loop ([i i] [attributes '()])
         (let* ([j (skip-space buf i)]
                [b (bytevector-u8-ref buf j)])
           (cond
             [(fx= b (ascii #\>))
-             (emit-tag! tz tag attributes count #f start?)
+             (emit-tag! tz tag attributes #f start?)
              (fx+ j 1)]
             [(fx= b (ascii #\/))
              (if (fx= (bytevector-u8-ref buf (fx+ j 1)) (ascii #\>))
                  (begin
-                   (emit-tag! tz tag attributes count #t start?)
+                   (emit-tag! tz tag attributes #t start?)
                    (fx+ j 2))
-                 (loop (fx+ j 1) attributes count))]
+                 (loop (fx+ j 1) attributes))]
             [(fx>= j end) end]
             [else
              ;; an attribute name can start with =
              (let-values ([(e fold? ascii?)
                            (scan-name buf end (if (fx= b (ascii #\=)) (fx+ j 1) j)
                              attribute-name-class)])
-               (let* ([attribute-name (and start? (name-string tz buf j e fold? ascii?))]
-                      [keep? (and start?
-                                  (or (fx>= count pairwise-attribute-limit)
-                                      (not (attribute-named? attribute-name attributes))))]
+               (let* ([attribute-atom (and start? (intern-name tz buf j e fold? ascii?))]
+                      [keep? (and start? (first-of-name? tz attribute-atom))]
+                      [attribute-name (and keep? (interned-name (tokenizer-names tz) attribute-atom))]
                       [k (skip-space buf e)])
                  ;; a missing value is the empty string, and the > after
                  ;; the = ends the tag on the next turn
@@ -801,9 +802,8 @@
                    (cond
                      [(fx< next 0) end]
                      [keep?
-                      (loop next (cons (make-html-attribute #f attribute-name value) attributes)
-                        (fx+ count 1))]
-                     [else (loop next attributes count)]))))])))))
+                      (loop next (cons (make-html-attribute #f attribute-name value) attributes))]
+                     [else (loop next attributes)]))))])))))
 
   (define (scan-tag tz i start?)
     (let ([buf (tokenizer-buf tz)]
