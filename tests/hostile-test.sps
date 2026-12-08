@@ -1,0 +1,182 @@
+(import (chezscheme) (test) (html read) (html tree))
+
+(define (repeat n str)
+  (call-with-string-output-port
+    (lambda (port) (do ([k 0 (fx+ k 1)]) ((fx= k n)) (put-string port str)))))
+
+;; CPU time outside the collector, whose share grows with the heap and
+;; would hide whether the parser's own work is linear; the fastest of three
+;; runs.
+(define (best-seconds thunk)
+  (define (seconds time) (+ (time-second time) (/ (time-nanosecond time) 1e9)))
+  (let loop ([k 0] [best #f])
+    (if (fx= k 3)
+        best
+        (begin
+          (collect (collect-maximum-generation))
+          (let ([before (statistics)])
+            (thunk)
+            (let* ([used (sstats-difference (statistics) before)]
+                   [t (- (seconds (sstats-cpu used)) (seconds (sstats-gc-cpu used)))])
+              (loop (fx+ k 1) (if best (min best t) t))))))))
+
+;; Input eight times as large takes less than three times eight times as
+;; long: time linear in the size passes with room for noise, while
+;; quadratic time takes about 64 times as long.
+(define (check-linear name make-input n)
+  (let* ([small (string->utf8 (make-input n))]
+         [large (string->utf8 (make-input (* 8 n)))]
+         [small-seconds (best-seconds (lambda () (read-html small)))]
+         [large-seconds (best-seconds (lambda () (read-html large)))]
+         [ratio (/ large-seconds (max small-seconds 1e-6))])
+    (unless (< ratio 24)
+      (printf "~a: ~a bytes in ~,4f s, ~a bytes in ~,4f s\n" name (bytevector-length small)
+        small-seconds (bytevector-length large) large-seconds))
+    (check (< ratio 24))))
+
+(test "nesting past 512 open elements raises at the element that would open"
+  (let ([c (guard (c [#t c]) (read-html (repeat 600 "<div>")))])
+    (check (html-nesting-limit-condition? c))
+    (check (error? c))
+    (check-equal? 'read-html (condition-who c))
+    ;; html and body take two entries of the 512
+    (check-equal? (* 5 510) (html-nesting-limit-offset c)))
+  (check-equal? 510
+    (let loop ([node (cadr (html-element-children
+                            (car (html-document-children (read-html (repeat 510 "<div>"))))))]
+               [depth 0])
+      (let ([children (html-element-children node)])
+        (if (null? children) depth (loop (car children) (+ depth 1))))))
+  (check-raises html-nesting-limit-condition?
+    (read-html-fragment (repeat 600 "<span>") "div"))
+  (check-raises html-nesting-limit-condition? (read-html (repeat 600 "<b>")))
+  (check-raises html-nesting-limit-condition? (read-html (repeat 600 "<table><object>"))))
+
+(test "an offset in string input counts characters"
+  (let ([c (guard (c [#t c]) (read-html (string-append "\x20ac;" (repeat 600 "<div>"))))])
+    (check-equal? (+ 1 (* 5 510)) (html-nesting-limit-offset c))))
+
+(test "deep nesting, repeated"
+  (check-linear "nested divs"
+    (lambda (n) (repeat n (string-append (repeat 500 "<div>") "x" (repeat 500 "</div>"))))
+    100)
+  (check-linear "p in button scope under deep nesting"
+    (lambda (n) (string-append (repeat 500 "<span>") (repeat n "<p>x</p>")))
+    50000))
+
+(define (attributes n name)
+  (call-with-string-output-port
+    (lambda (port)
+      (put-string port "<p")
+      (do ([k 0 (fx+ k 1)]) ((fx= k n))
+        (put-string port " ")
+        (put-string port (name k))
+        (put-string port "=v"))
+      (put-string port ">x"))))
+
+;; Chez's string-hash reads the first and last five characters of a string
+;; longer than 16 and then every (length / 16)th from the sixth: for 40
+;; characters, the odd indexes. These names differ only at even indexes
+;; between 6 and 34.
+(define (colliding-name k)
+  (let ([name (make-string 40 #\a)])
+    (let loop ([k k] [index 6])
+      (unless (fx= k 0)
+        (string-set! name index (integer->char (+ (char->integer #\a) (mod k 26))))
+        (loop (div k 26) (fx+ index 2))))
+    name))
+
+(test "many attributes on one element"
+  (check-linear "distinct attributes"
+    (lambda (n) (attributes n (lambda (k) (format "a~a" k))))
+    50000)
+  (check-linear "one attribute repeated"
+    (lambda (n) (attributes n (lambda (k) "a")))
+    100000)
+  (check-equal? (string-hash (colliding-name 1)) (string-hash (colliding-name 12345)))
+  (check-linear "attribute names that collide in string-hash"
+    (lambda (n) (attributes n colliding-name))
+    4000)
+  (check-linear "html and body start tags adding attributes"
+    (lambda (n)
+      (call-with-string-output-port
+        (lambda (port)
+          (do ([k 0 (fx+ k 1)]) ((fx= k n))
+            (put-string port (format "<body ~a=1><html ~a=1>" (colliding-name k) (colliding-name k)))))))
+    2000)
+  (check-linear "Noah's Ark with many attributes"
+    (lambda (n) (repeat n (string-append "<p>" (attributes 100 colliding-name) "</p>")))
+    300))
+
+(test "the first of duplicate attributes is kept, in source order"
+  (let* ([names (append (map (lambda (k) (format "a~a" k)) (iota 40))
+                        (map (lambda (k) (format "a~a" k)) (iota 40)))]
+         [p (car (html-element-children
+                   (cadr (html-element-children
+                           (car (html-document-children
+                                  (read-html
+                                    (call-with-string-output-port
+                                      (lambda (port)
+                                        (put-string port "<p")
+                                        (let loop ([names names] [k 0])
+                                          (unless (null? names)
+                                            (put-string port (format " ~a=~a" (car names) k))
+                                            (loop (cdr names) (+ k 1))))
+                                        (put-string port ">"))))))))))])
+    (check-equal? (map (lambda (k) (cons (format "a~a" k) (number->string k))) (iota 40))
+      (map (lambda (a) (cons (html-attribute-name a) (html-attribute-value a)))
+           (html-element-attributes p)))))
+
+(test "long runs of character references"
+  (check-linear "named references" (lambda (n) (repeat n "&amp;&notin;&ampx&#x41;&#65")) 50000)
+  (check-linear "references in attributes"
+    (lambda (n) (string-append "<p title=\"" (repeat n "&amp;&notin;&ampx&#x41;&#65") "\">"))
+    50000)
+  (check-linear "unterminated references" (lambda (n) (repeat n "&notit&#x110000;&;&#")) 50000))
+
+(test "misnesting that drives the adoption agency"
+  (check-linear "formatting across a block" (lambda (n) (repeat n "<b><p>x</b>y</p>")) 20000)
+  (check-linear "anchors in blocks" (lambda (n) (repeat n "<a>1<div>2<a>3</div>4</a>")) 20000)
+  (check-linear "many formatting elements closed out of order"
+    (lambda (n) (repeat n "<b><i><u><s><em><div>x</b></i></u></s></em></div>")) 5000)
+  (check-linear "formatting elements reopened in a table"
+    (lambda (n) (string-append (repeat 100 "<b>") "<table>" (repeat n "x<td>y")))
+    20000)
+  (check-linear "misnested formatting in tables"
+    (lambda (n) (repeat n "<table><b><tr><td>x</b></td></tr></table>")) 10000))
+
+(define sample
+  (string-append
+    "<!DOCTYPE html><html><head><title>t &amp; u</title><style>p{}</style>"
+    "<script>if (a < b) { x = '</scr' + 'ipt>'; }</script></head><body>"
+    "<table><tr><td>a<b>b<i>c</td></b><td>d</table><p>e<svg viewBox='0 0 1 1'>"
+    "<foreignObject><p>f</p></foreignObject><path d=M0/></svg><math><mi>g</mi>"
+    "<annotation-xml encoding=text/html><div>h</div></annotation-xml></math>"
+    "<template><tr><td>i</template><select><option>j<option>k</select>"
+    "<textarea>\nl</textarea><pre>\nm</pre><!-- n --><?o p?><![CDATA[q]]>"
+    "<frameset><noscript><p>r</noscript></body></html>"))
+
+(test "every prefix of a document parses"
+  (let ([bytes (string->utf8 sample)])
+    (do ([k 0 (fx+ k 1)]) ((fx> k (bytevector-length bytes)))
+      (let ([prefix (make-bytevector k)])
+        (bytevector-copy! bytes 0 prefix 0 k)
+        (check (html-document? (read-html prefix)))
+        (check (list? (read-html-fragment prefix "td")))))))
+
+(define alphabet
+  (list->vector
+    (append (bytevector->u8-list (string->utf8 "<>/!-?&#;=\"' \n\tabpdivtrsvgmathlemplatx[]CDATA"))
+            '(0 13 #x80 #xbf #xc3 #xe2 #xed #xf0 #xff))))
+
+(define (random-input length)
+  (let ([bytes (make-bytevector length)])
+    (do ([k 0 (fx+ k 1)]) ((fx= k length) bytes)
+      (bytevector-u8-set! bytes k (vector-ref alphabet (random (vector-length alphabet)))))))
+
+(test "random bytes give a tree"
+  (random-seed 20261207)
+  (do ([k 0 (fx+ k 1)]) ((fx= k 3000))
+    (let ([input (random-input (random 300))])
+      (check (html-document? (read-html input)))
+      (check (list? (read-html-fragment input "select" (html-read-options scripting)))))))
