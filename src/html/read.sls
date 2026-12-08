@@ -69,7 +69,7 @@
                 [else 0])))))))
 
   (define (html-element-flags tag)
-    (fxvector-ref html-flags tag))
+    (if (fx<= tag known-atom-count) (fxvector-ref html-flags tag) 0))
 
   (define (foreign-element-flags namespace name encoding)
     (fxior
@@ -256,13 +256,6 @@
                (and (char=? (ascii-downcase-char (string-ref a k))
                             (ascii-downcase-char (string-ref b k)))
                     (loop (fx+ k 1)))))))
-
-  ;; An SVG element's name is adjusted (clipPath) while end tags are lower
-  ;; case, so names the atoms do not cover compare ASCII case-insensitively.
-  (define (named? node tag name)
-    (if (fx> tag 0)
-        (fx= (node-atom node) tag)
-        (and (fx= (node-atom node) 0) (ascii-ci=? (node-name node) name))))
 
   (define (space-char? c)
     (or (char=? c #\space) (char=? c #\newline) (char=? c #\tab) (char=? c #\page)
@@ -1351,15 +1344,15 @@
            (pop-to! p k)
            (clear-formatting-to-marker! p)))]
       [(br) (in-body-start-tag p 'start-tag (atom br))]
-      [else (any-other-end-tag! p tag (parser-tag-name p))]))
+      [else (any-other-end-tag! p tag)]))
 
-  (define (any-other-end-tag! p tag name)
+  (define (any-other-end-tag! p tag)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
         (when (fx>= k 0)
           (let ([node (vector-ref stack k)])
             (cond
-              [(and (eq? (node-namespace node) 'html) (named? node tag name))
+              [(and (eq? (node-namespace node) 'html) (fx= (node-atom node) tag))
                (generate-implied-end-tags! p tag)
                (pop-to! p k)]
               [(flag? node flag-special) (void)]
@@ -1373,7 +1366,7 @@
             (when (fx< count 8)
               (let ([fk (formatting-find p subject)])
                 (if (fx< fk 0)
-                    (any-other-end-tag! p subject (atom-name subject))
+                    (any-other-end-tag! p subject)
                     (let ([fe (vector-ref (parser-formatting p) fk)])
                       (if (not (node-open? fe))
                           (formatting-remove-at! p fk)
@@ -1914,7 +1907,7 @@
                  (let ([node (current p)])
                    (and (eq? (node-namespace node) 'svg) (fx= (node-atom node) (atom script)))))
             (pop! p)]
-           [else (foreign-end-tag! p kind tag (parser-tag-name p))]))]
+           [else (foreign-end-tag! p kind tag)]))]
       [else (process-in-mode p kind)]))
 
   (define (foreign-breakout! p kind)
@@ -1926,12 +1919,12 @@
           (loop))))
     (process-in-mode p kind))
 
-  (define (foreign-end-tag! p kind tag name)
+  (define (foreign-end-tag! p kind tag)
     (let ([stack (parser-stack p)])
       (let loop ([k (parser-top p)])
         (unless (fx= k 0)
           (let ([node (vector-ref stack k)])
-            (if (named? node tag name)
+            (if (fx= (node-atom node) tag)
                 (pop-to! p k)
                 (let ([k (fx- k 1)])
                   (if (eq? (node-namespace (vector-ref stack k)) 'html)
@@ -1964,9 +1957,8 @@
           (case kind
             [(characters) (parser-text-set! p (html-token-data tz))]
             [(start-tag end-tag)
-             (let ([name (html-token-name tz)])
-               (parser-tag-name-set! p name)
-               (parser-tag-set! p (name-atom name)))]
+             (parser-tag-name-set! p (html-token-name tz))
+             (parser-tag-set! p (html-token-atom tz))]
             [else (void)])
           (process-token! p kind)
           (unless (eq? kind 'end-of-file)

@@ -1,7 +1,8 @@
 #!chezscheme
 (library (html names)
   (export known-atom-count atom-name name-atom bytes-atom atom atom-case
-    pairwise-attribute-limit unique-by-name)
+    pairwise-attribute-limit unique-by-name
+    random-key make-name-interner intern-name-bytes! intern-name-string! interned-name)
   (import (chezscheme) (html rules))
 
   ;; Atoms number the names the tree builder dispatches on and the names
@@ -95,6 +96,134 @@
                                  (match (fx+ k 1)))))))
                (car atoms)]
               [else (loop (cdr atoms))])))))
+
+  ;; Keys are drawn from a generator seeded once per process from
+  ;; /dev/urandom, so that input cannot be written to collide in a parse's
+  ;; tables; the clock seeds it where that file is missing.
+  (define random-key
+    (let ([generator #f] [mutex (make-mutex)])
+      (define (initial-seed)
+        (if (file-exists? "/dev/urandom")
+            (call-with-port (open-file-input-port "/dev/urandom")
+              (lambda (port)
+                (let ([bytes (get-bytevector-n port 7)])
+                  (bytevector-uint-ref bytes 0 (endianness little) 7))))
+            (let ([t (current-time)])
+              (+ (* (time-second t) 1000000000) (time-nanosecond t)))))
+      (lambda ()
+        (with-mutex mutex
+          (unless generator
+            (set! generator (make-pseudo-random-generator))
+            (pseudo-random-generator-seed! generator (initial-seed)))
+          (fxior 1 (pseudo-random-generator-next! generator (expt 2 59)))))))
+
+  ;; One parse's names past the known ones: atoms from known-atom-count + 1,
+  ;; each name's UTF-8 bytes as its key. The hash reads every byte and is
+  ;; keyed per table.
+  (define-record-type name-interner
+    (sealed #t)
+    (fields key (mutable buckets) (mutable keys) (mutable names) (mutable hashes)
+      (mutable count))
+    (protocol
+      (lambda (new)
+        (lambda ()
+          (new (random-key) (make-vector 64 '()) (make-vector 64 #f) (make-vector 64 #f)
+            (make-fxvector 64 0) 0)))))
+
+  (define (mix h key)
+    (let ([h (fx*/wraparound (fxxor h (fxsrl (fxand h (most-positive-fixnum)) 29)) key)])
+      (fxand (fxxor h (fxsrl (fxand h (most-positive-fixnum)) 32)) (most-positive-fixnum))))
+
+  ;; The hash of bytes s to e with ASCII upper case read as lower case, or
+  ;; -1 when they hold a NUL, which the tokenizer turns into U+FFFD.
+  (define (folded-bytes-hash key bytes s e)
+    (let loop ([k s] [h key])
+      (if (fx= k e)
+          (mix h key)
+          (let ([b (bytevector-u8-ref bytes k)])
+            (if (fx= b 0)
+                -1
+                (loop (fx+ k 1) (fx*/wraparound (fxxor h (fold-byte b)) key)))))))
+
+  (define (table-lookup table hash same?)
+    (let ([buckets (name-interner-buckets table)])
+      (let loop ([atoms (vector-ref buckets (fxand hash (fx- (vector-length buckets) 1)))])
+        (cond
+          [(null? atoms) #f]
+          [(same? (vector-ref (name-interner-keys table) (fx- (car atoms) (fx+ known-atom-count 1))))
+           (car atoms)]
+          [else (loop (cdr atoms))]))))
+
+  (define (table-add! table hash key name)
+    (let* ([k (name-interner-count table)]
+           [new-atom (fx+ known-atom-count 1 k)])
+      (when (fx= k (vector-length (name-interner-keys table)))
+        (table-grow! table))
+      (vector-set! (name-interner-keys table) k key)
+      (vector-set! (name-interner-names table) k name)
+      (fxvector-set! (name-interner-hashes table) k hash)
+      (name-interner-count-set! table (fx+ k 1))
+      (let* ([buckets (name-interner-buckets table)]
+             [b (fxand hash (fx- (vector-length buckets) 1))])
+        (vector-set! buckets b (cons new-atom (vector-ref buckets b))))
+      new-atom))
+
+  (define (table-grow! table)
+    (let* ([n (vector-length (name-interner-keys table))]
+           [size (fx* 2 n)])
+      (define (copy old new)
+        (do ([k 0 (fx+ k 1)]) ((fx= k n) new)
+          (vector-set! new k (vector-ref old k))))
+      (name-interner-keys-set! table (copy (name-interner-keys table) (make-vector size #f)))
+      (name-interner-names-set! table (copy (name-interner-names table) (make-vector size #f)))
+      (let ([hashes (make-fxvector size 0)])
+        (do ([k 0 (fx+ k 1)]) ((fx= k n))
+          (fxvector-set! hashes k (fxvector-ref (name-interner-hashes table) k)))
+        (name-interner-hashes-set! table hashes))
+      (let ([buckets (make-vector size '())])
+        (do ([k 0 (fx+ k 1)]) ((fx= k n))
+          (let ([b (fxand (fxvector-ref (name-interner-hashes table) k) (fx- size 1))])
+            (vector-set! buckets b (cons (fx+ known-atom-count 1 k) (vector-ref buckets b)))))
+        (name-interner-buckets-set! table buckets))))
+
+  ;; The atom of the name in bytes s to e, an ASCII name with ASCII upper
+  ;; case read as lower case, or #f when the bytes hold a NUL. make-name
+  ;; makes the name's string the first time.
+  (define (intern-name-bytes! table bytes s e make-name)
+    (let ([known (bytes-atom bytes s e)])
+      (if (fx> known 0)
+          known
+          (let ([hash (folded-bytes-hash (name-interner-key table) bytes s e)])
+            (and (fx>= hash 0)
+                 (or (table-lookup table hash
+                       (lambda (key)
+                         (and (fx= (bytevector-length key) (fx- e s))
+                              (let loop ([k 0])
+                                (or (fx= k (fx- e s))
+                                    (and (fx= (bytevector-u8-ref key k)
+                                              (fold-byte (bytevector-u8-ref bytes (fx+ s k))))
+                                         (loop (fx+ k 1))))))))
+                     (let ([name (string->immutable-string (make-name))])
+                       (table-add! table hash (string->utf8 name) name))))))))
+
+  (define (intern-name-string! table name)
+    (let ([known (name-atom name)])
+      (if (fx> known 0)
+          known
+          (let* ([key (string->utf8 name)]
+                 [hash (let loop ([k 0] [h (name-interner-key table)])
+                         (if (fx= k (bytevector-length key))
+                             (mix h (name-interner-key table))
+                             (loop (fx+ k 1)
+                               (fx*/wraparound (fxxor h (bytevector-u8-ref key k))
+                                 (name-interner-key table)))))])
+            (or (table-lookup table hash (lambda (other) (bytevector=? other key)))
+                (table-add! table hash key (string->immutable-string name)))))))
+
+  (define (interned-name table a)
+    (if (fx<= a known-atom-count)
+        (atom-name a)
+        (vector-ref (name-interner-names table) (fx- a (fx+ known-atom-count 1)))))
 
   ;; Chez's string-hash reads only some characters of a string longer than
   ;; 16 and is not seeded (s/newhash.ss, string-hash), so untrusted names can

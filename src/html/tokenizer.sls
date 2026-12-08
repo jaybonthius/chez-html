@@ -4,7 +4,7 @@
     ;; Tokenizer
     make-html-tokenizer html-tokenizer? html-tokenizer-next!
     ;; The current token
-    html-token-kind html-token-start html-token-name html-token-attributes
+    html-token-kind html-token-start html-token-name html-token-atom html-token-attributes
     html-token-self-closing? html-token-data html-token-public-id html-token-system-id
     html-token-force-quirks?
     ;; State a tree builder sets between tokens
@@ -33,10 +33,11 @@
     (fields buf end offset
       (mutable position)
       (mutable state) (mutable last-start-tag) (mutable cdata-allowed?)
-      (mutable scratch) (mutable fill)
+      (mutable scratch) (mutable fill) names
       (mutable kind html-token-kind token-kind-set!)
       (mutable start token-start token-start-set!)
       (mutable name html-token-name token-name-set!)
+      (mutable atom html-token-atom token-atom-set!)
       (mutable attributes html-token-attributes token-attributes-set!)
       (mutable self-closing? html-token-self-closing? token-self-closing?-set!)
       (mutable data html-token-data token-data-set!)
@@ -58,7 +59,7 @@
               [buf (make-bytevector (fx+ end 1) 0)])
          (bytevector-copy! bytes start buf 0 end)
          (make-tokenizer buf end start 0 state-data #f #f (make-bytevector 256) 0
-           #f 0 #f '() #f #f #f #f #f))]))
+           (make-name-interner) #f 0 #f 0 '() #f #f #f #f #f))]))
 
   ;; The index in the tokenizer's bytevector of the current token's first
   ;; byte.
@@ -384,11 +385,18 @@
                  (scratch->string tz (well-formed? buf s e)))))]
         [else (scan (fx+ k 1) (and ascii? (fx< (bytevector-u8-ref buf k) #x80)))])))
 
-  (define (name-string buf s e fold? ascii?)
-    (let ([known (if ascii? (bytes-atom buf s e) 0)])
-      (if (fx> known 0)
-          (atom-name known)
-          (fresh-name-string buf s e fold? ascii?))))
+  ;; Every tag and attribute name is interned per tokenizer, so that the
+  ;; tree builder compares names by atom: a name can be long and the stack
+  ;; deep.
+  (define (intern-name tz buf s e fold? ascii?)
+    (let ([table (tokenizer-names tz)])
+      (or (and ascii?
+               (intern-name-bytes! table buf s e
+                 (lambda () (fresh-name-string buf s e fold? #t))))
+          (intern-name-string! table (fresh-name-string buf s e fold? ascii?)))))
+
+  (define (name-string tz buf s e fold? ascii?)
+    (interned-name (tokenizer-names tz) (intern-name tz buf s e fold? ascii?)))
 
   ;; Folding ASCII upper case and replacing NUL by U+FFFD change one
   ;; character for one, so the string is fixed in place.
@@ -656,7 +664,8 @@
 
   ;; attributes, newest first, hold duplicate names only when there are more
   ;; than pairwise-attribute-limit (scan-attributes).
-  (define (emit-tag! tz name attributes count self-closing? start?)
+  (define (emit-tag! tz tag attributes count self-closing? start?)
+    (define name (interned-name (tokenizer-names tz) tag))
     (if start?
         (begin
           (tokenizer-last-start-tag-set! tz name)
@@ -669,6 +678,7 @@
           (token-kind-set! tz 'end-tag)
           (token-attributes-set! tz '())))
     (token-name-set! tz name)
+    (token-atom-set! tz tag)
     (token-self-closing?-set! tz self-closing?))
 
   (define (finish-value tz buf s seg e rewritten? well-formed?)
@@ -741,7 +751,7 @@
   ;; Names are compared as they are read up to pairwise-attribute-limit
   ;; attributes, which bounds that cost; the rest are compared when the tag
   ;; is emitted.
-  (define (scan-attributes tz i name start?)
+  (define (scan-attributes tz i tag start?)
     (let ([buf (tokenizer-buf tz)]
           [end (tokenizer-end tz)])
       (let loop ([i i] [attributes '()] [count 0])
@@ -749,12 +759,12 @@
                [b (bytevector-u8-ref buf j)])
           (cond
             [(fx= b (ascii #\>))
-             (emit-tag! tz name attributes count #f start?)
+             (emit-tag! tz tag attributes count #f start?)
              (fx+ j 1)]
             [(fx= b (ascii #\/))
              (if (fx= (bytevector-u8-ref buf (fx+ j 1)) (ascii #\>))
                  (begin
-                   (emit-tag! tz name attributes count #t start?)
+                   (emit-tag! tz tag attributes count #t start?)
                    (fx+ j 2))
                  (loop (fx+ j 1) attributes count))]
             [(fx>= j end) end]
@@ -763,7 +773,7 @@
              (let-values ([(e fold? ascii?)
                            (scan-name buf end (if (fx= b (ascii #\=)) (fx+ j 1) j)
                              attribute-name-class)])
-               (let* ([attribute-name (and start? (name-string buf j e fold? ascii?))]
+               (let* ([attribute-name (and start? (name-string tz buf j e fold? ascii?))]
                       [keep? (and start?
                                   (or (fx>= count pairwise-attribute-limit)
                                       (not (attribute-named? attribute-name attributes))))]
@@ -797,7 +807,7 @@
       (let-values ([(e fold? ascii?) (scan-name buf end i tag-name-class)])
         (if (fx>= e end)
             end
-            (scan-attributes tz e (name-string buf i e fold? ascii?) start?)))))
+            (scan-attributes tz e (intern-name tz buf i e fold? ascii?) start?)))))
 
   (define (emit-comment! tz buf s e next)
     (emit-comment-data! tz (span-string tz buf s e #t))
@@ -908,7 +918,7 @@
                              e
                              (loop (fx+ e 1)))))]
                   [k (begin
-                       (set! name (name-string buf k e #t #f))
+                       (set! name (fresh-name-string buf k e #t #f))
                        (skip-space buf e))])
              (cond
                [(fx= (bytevector-u8-ref buf k) (ascii #\>)) (emit #f (fx+ k 1))]
@@ -1001,7 +1011,7 @@
       (cond
         [(fx>= e 0)
          (tokenizer-state-set! tz state-data)
-         (scan-attributes tz e (name-string buf (fx+ i 2) e #t #t) #f)]
+         (scan-attributes tz e (intern-name tz buf (fx+ i 2) e #t #t) #f)]
         [(fx= state state-rcdata) (scan-text tz i text-rcdata data-class)]
         [(fx= state state-rawtext) (scan-text tz i text-rawtext rawtext-class)]
         [else (scan-script tz i)])))
