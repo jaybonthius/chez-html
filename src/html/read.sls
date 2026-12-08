@@ -220,7 +220,7 @@
       (mutable text) (mutable tag) (mutable tag-name)
       (mutable pending) (mutable pending-space?) (mutable pending-start)
       (mutable place-parent) (mutable place-before)
-      (mutable merged) (mutable sorted)))
+      (mutable merged) key (mutable signatures)))
 
   (define (new-parser who tz scripting?)
     (make-parser who tz scripting? (new-node flag-document 'html 0 #f '())
@@ -233,7 +233,7 @@
       "" 0 #f
       '() #t 0
       #f #f
-      '() #f))
+      '() (random-key) (make-fxvector 16 0)))
 
   (define (token-attributes p)
     (html-token-attributes (parser-tokenizer p)))
@@ -439,16 +439,25 @@
   (define (form-ignored? p)
     (and (parser-form p) (not (parsing-template-contents? p))))
 
-  ;; In the list of active formatting elements, #f is a marker.
+  ;; In the list of active formatting elements, #f is a marker. signatures
+  ;; holds each entry's attribute signature at the same index.
 
-  (define (formatting-push! p node)
+  (define (formatting-push! p node signature)
     (let ([n (parser-formatting-count p)])
       (when (fx>= n max-open-elements) (raise-nesting-error p))
       (when (fx= n (vector-length (parser-formatting p)))
-        (parser-formatting-set! p (grow (parser-formatting p) (fx+ n 1))))
+        (parser-formatting-set! p (grow (parser-formatting p) (fx+ n 1)))
+        (let ([signatures (make-fxvector (vector-length (parser-formatting p)) 0)])
+          (do ([k 0 (fx+ k 1)]) ((fx= k n))
+            (fxvector-set! signatures k (fxvector-ref (parser-signatures p) k)))
+          (parser-signatures-set! p signatures)))
       (vector-set! (parser-formatting p) n node)
+      (fxvector-set! (parser-signatures p) n signature)
       (parser-formatting-count-set! p (fx+ n 1))
       (when node (node-formatting?-set! node #t))))
+
+  (define (formatting-push-marker! p)
+    (formatting-push! p #f 0))
 
   (define (formatting-index p node)
     (let ([entries (parser-formatting p)])
@@ -460,20 +469,25 @@
 
   (define (formatting-remove-at! p k)
     (let* ([entries (parser-formatting p)]
+           [signatures (parser-signatures p)]
            [n (fx- (parser-formatting-count p) 1)]
            [node (vector-ref entries k)])
       (do ([j k (fx+ j 1)]) ((fx= j n))
-        (vector-set! entries j (vector-ref entries (fx+ j 1))))
+        (vector-set! entries j (vector-ref entries (fx+ j 1)))
+        (fxvector-set! signatures j (fxvector-ref signatures (fx+ j 1))))
       (vector-set! entries n #f)
       (parser-formatting-count-set! p n)
       (when node (node-formatting?-set! node #f))))
 
-  (define (formatting-insert-at! p k node)
-    (formatting-push! p #f)
-    (let ([entries (parser-formatting p)])
+  (define (formatting-insert-at! p k node signature)
+    (formatting-push-marker! p)
+    (let ([entries (parser-formatting p)]
+          [signatures (parser-signatures p)])
       (do ([j (fx- (parser-formatting-count p) 1) (fx- j 1)]) ((fx= j k))
-        (vector-set! entries j (vector-ref entries (fx- j 1))))
+        (vector-set! entries j (vector-ref entries (fx- j 1)))
+        (fxvector-set! signatures j (fxvector-ref signatures (fx- j 1))))
       (vector-set! entries k node)
+      (fxvector-set! signatures k signature)
       (node-formatting?-set! node #t)))
 
   (define (formatting-find p tag)
@@ -487,54 +501,62 @@
                 [(is? node tag) k]
                 [else (loop (fx- k 1))]))))))
 
-  (define (sorted-attributes p node)
-    (let ([table (or (parser-sorted p)
-                     (let ([table (make-eq-hashtable)])
-                       (parser-sorted-set! p table)
-                       table))])
-      (or (hashtable-ref table node #f)
-          (let ([sorted (list->vector
-                          (list-sort (lambda (a b) (string<? (html-attribute-name a)
-                                                             (html-attribute-name b)))
-                            (node-attributes node)))])
-            (hashtable-set! table node sorted)
-            sorted))))
+  (define (sorted-attributes node)
+    (list->vector
+      (list-sort (lambda (a b) (string<? (html-attribute-name a) (html-attribute-name b)))
+        (node-attributes node))))
 
   (define (same-attribute? a b)
     (and (string=? (html-attribute-name a) (html-attribute-name b))
          (string=? (html-attribute-value a) (html-attribute-value b))))
 
-  ;; Names are distinct within each element, so equal counts and each attribute of a
-  ;; found in b suffice; past pairwise-attribute-limit, sorted copies are
-  ;; compared instead, so that a formatting start tag costs at most the
-  ;; entries of the list times its attributes.
-  (define (same-attributes? p a b)
+  ;; Names are distinct within each element, so equal counts and each
+  ;; attribute of a found in b suffice.
+  (define (same-attributes? a b)
     (let ([as (node-attributes a)]
           [bs (node-attributes b)])
       (and (fx= (length as) (length bs))
            (if (fx<= (length as) pairwise-attribute-limit)
                (for-all (lambda (x) (exists (lambda (y) (same-attribute? x y)) bs)) as)
-               (let ([va (sorted-attributes p a)]
-                     [vb (sorted-attributes p b)])
+               (let ([va (sorted-attributes a)]
+                     [vb (sorted-attributes b)])
                  (let loop ([k 0])
                    (or (fx= k (vector-length va))
                        (and (same-attribute? (vector-ref va k) (vector-ref vb k))
                             (loop (fx+ k 1))))))))))
 
+  ;; Equal attribute sets have equal signatures, whatever their order. The
+  ;; signature reads every character with the parse's key, so input cannot
+  ;; be written to make unequal sets match, and Noah's Ark compares in full
+  ;; only the entries that are equal, of which it keeps three.
+  (define (attributes-signature p attributes)
+    (let ([key (parser-key p)])
+      (fold-left
+        (lambda (signature a)
+          (fx+/wraparound signature
+            (keyed-string-hash key
+              (fx+/wraparound (fx*/wraparound (keyed-string-hash key 0 (html-attribute-name a)) 31)
+                (keyed-string-hash key 1 (html-attribute-value a)))
+              "")))
+        0 attributes)))
+
   ;; Noah's Ark, HTML §13.2.4.3.
   (define (push-formatting! p node)
-    (let ([entries (parser-formatting p)])
+    (let ([entries (parser-formatting p)]
+          [signatures (parser-signatures p)]
+          [signature (attributes-signature p (node-attributes node))])
       (let loop ([k (fx- (parser-formatting-count p) 1)] [count 0] [earliest -1])
         (let ([entry (and (fx>= k 0) (vector-ref entries k))])
           (if entry
-              (if (and (fx= (node-atom entry) (node-atom node))
+              (if (and (fx= (fxvector-ref signatures k) signature)
+                       (fx= (node-atom entry) (node-atom node))
                        (eq? (node-namespace entry) 'html)
-                       (same-attributes? p entry node))
+                       (same-attributes? entry node))
                   (loop (fx- k 1) (fx+ count 1) k)
                   (loop (fx- k 1) count earliest))
               (when (fx>= count 3)
-                (formatting-remove-at! p earliest))))))
-    (formatting-push! p node))
+                (formatting-remove-at! p earliest)))))
+      (formatting-push! p node signature)))
 
   (define (clear-formatting-to-marker! p)
     (let loop ()
@@ -962,7 +984,7 @@
          [(noframes style) (raw-text-element! p (html-tokenizer-state rawtext))]
          [(script) (raw-text-element! p (html-tokenizer-state script-data))]
          [(template)
-          (formatting-push! p #f)
+          (formatting-push-marker! p)
           (parser-frameset-ok?-set! p #f)
           (parser-mode-set! p mode-in-template)
           (parser-template-modes-set! p (cons mode-in-template (parser-template-modes p)))
@@ -1170,7 +1192,7 @@
       [(applet marquee object)
        (reconstruct-formatting! p)
        (insert-token-element! p)
-       (formatting-push! p #f)
+       (formatting-push-marker! p)
        (parser-frameset-ok?-set! p #f)]
       [(table)
        (insert-token-element! p)
@@ -1439,9 +1461,10 @@
             (move))))
       (append-child! (container-of fb) new)
       (let* ([r (formatting-index p fe)]
+             [signature (fxvector-ref (parser-signatures p) r)]
              [bookmark (if (fx< r bookmark) (fx- bookmark 1) bookmark)])
         (formatting-remove-at! p r)
-        (formatting-insert-at! p bookmark new))
+        (formatting-insert-at! p bookmark new signature))
       (let ([stack (parser-stack p)]
             [top (parser-top p)])
         (let loop ([k fe-index] [w fe-index])
@@ -1496,7 +1519,7 @@
        (atom-case (parser-tag p)
          [(caption)
           (clear-stack-back! p (list (atom table)))
-          (formatting-push! p #f)
+          (formatting-push-marker! p)
           (insert-token-element! p)
           (parser-mode-set! p mode-in-caption)]
          [(colgroup)
@@ -1697,7 +1720,7 @@
           (clear-stack-back! p (list (atom tr)))
           (insert-token-element! p)
           (parser-mode-set! p mode-in-cell)
-          (formatting-push! p #f)]
+          (formatting-push-marker! p)]
          [(caption col colgroup tbody tfoot thead tr)
           (when (close-row!)
             (dispatch p kind))]
@@ -2012,7 +2035,7 @@
     (parser-context-set! p #f)
     (parser-place-parent-set! p #f)
     (parser-place-before-set! p #f)
-    (parser-sorted-set! p #f))
+    (parser-signatures-set! p '#vfx()))
 
   (define (check-options who options)
     (unless (and (enum-set? options)

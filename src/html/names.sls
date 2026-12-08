@@ -2,7 +2,8 @@
 (library (html names)
   (export known-atom-count atom-name name-atom bytes-atom atom atom-case
     pairwise-attribute-limit unique-by-name
-    random-key make-name-interner intern-name-bytes! intern-name-string! interned-name)
+    random-key keyed-string-hash make-name-interner intern-name-bytes! intern-name-string!
+    interned-name)
   (import (chezscheme) (html rules))
 
   ;; Atoms number the names the tree builder dispatches on and the names
@@ -116,6 +117,13 @@
             (set! generator (make-pseudo-random-generator))
             (pseudo-random-generator-seed! generator (initial-seed)))
           (fxior 1 (pseudo-random-generator-next! generator (expt 2 59)))))))
+
+  (define (keyed-string-hash key seed str)
+    (let ([n (string-length str)])
+      (let loop ([k 0] [h (fxxor seed key)])
+        (if (fx= k n)
+            (mix h key)
+            (loop (fx+ k 1) (fx*/wraparound (fxxor h (char->integer (string-ref str k))) key))))))
 
   ;; One parse's names past the known ones: atoms from known-atom-count + 1,
   ;; each name's UTF-8 bytes as its key. The hash reads every byte and is
